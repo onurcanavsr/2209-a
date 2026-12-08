@@ -28,6 +28,7 @@ services:
         NEXT_PUBLIC_SITE_URL: https://${DOMAIN}
         NEXT_PUBLIC_REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
         NEXT_PUBLIC_SESLI_KOMUT: ${SESLI_KOMUT:-false}
+        NEXT_PUBLIC_EMAIL_2FA: ${EMAIL_2FA_ENABLED:-false}   # API ile AYNI anahtar: arayüz kapısını açar
     restart: unless-stopped
     networks: [edge]
 

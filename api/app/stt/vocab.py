@@ -13,6 +13,7 @@ KEYWORDS_TR = [
     "a şıkkı", "b şıkkı", "c şıkkı", "d şıkkı", "birinci şık", "ikinci şık", "üçüncü şık", "dördüncü şık",
     "sonraki soru", "önceki soru", "soruyu oku", "belgeleri listele", "evet", "hayır",
     "notlarım", "öğrenme kartları", "yer imleri", "çıkarılan metin", "sesli okuma", "özete git",
+    "dinlemeyi kapat",
 ]
 
 KEYWORDS = KEYWORDS_TR   # geriye dönük uyumluluk
@@ -28,6 +29,7 @@ KEYWORDS_EN = [
     "option a", "option b", "option c", "option d", "first option", "second option", "third option", "fourth option",
     "next question", "previous question", "read question", "list documents", "yes", "no",
     "my notes", "flashcards", "bookmarks", "extracted text", "read aloud", "go to summary",
+    "stop listening",
 ]
 KEYWORDS_BY_LANG = {"tr": KEYWORDS_TR, "en": KEYWORDS_EN}
 
@@ -56,3 +58,19 @@ def prompt_for(hints: list[str] | None, lang: str = "tr") -> str:
     if lang == "en":
         return PROMPT_EN + (f" Document names: {', '.join((hints or [])[:8])}." if hints else "")
     return PROMPT + (f" Belge adları: {', '.join((hints or [])[:8])}." if hints else "")
+
+
+# ---- "Hey Asistan" uyandırma klipleri (web/lib/ses/uyandirma.ts içindeki UYANDIRMA ifadesiyle uyumlu tutun) ----
+WAKE_KEYWORDS = {"tr": ["Hey Asistan", "asistan"], "en": ["Hey Assistant", "assistant"]}
+
+
+def wake_keywords(lang: str = "tr") -> list[str]:
+    return WAKE_KEYWORDS.get(lang, WAKE_KEYWORDS["tr"]) + (KEYWORDS_EN if lang == "en" else KEYWORDS_TR)[:20]
+
+
+def wake_prompt(lang: str = "tr") -> str:
+    if lang == "en":
+        return ("Very short English speech, often the wake phrase “Hey Assistant”, sometimes followed by a command such as: "
+                + ", ".join(KEYWORDS_EN[:8]) + ". Often just background noise or silence.")
+    return ("Çok kısa Türkçe konuşma; çoğunlukla “Hey Asistan” uyandırma cümlesi, bazen hemen ardından bir komut, örneğin: "
+            + ", ".join(KEYWORDS_TR[:8]) + ". Çoğu zaman yalnızca ortam sesi ya da sessizlik.")

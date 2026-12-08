@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ipucuKaydet, kaydet, metinKaydet, mikrofonAcilinca, type Isleyici } from "./kayit";
+import { ipucuKaydet, kaydet, metinKaydet, mikrofonAcilinca, soruKaydet, type Isleyici } from "./kayit";
 
 /** Bileşenin komutlarını bağlar. İşleyiciler her çizimde güncellenir (eski durumu yakalamaz). */
 export function useSesKomutlari(isleyiciler: Record<string, Isleyici>, oncelik = 0) {
@@ -17,6 +17,13 @@ export function useSesMetin(fn: (metin: string) => boolean | Promise<boolean>, o
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => metinKaydet((m) => ref.current(m), oncelik), [oncelik]);
+}
+
+/** Serbest cümleyle gelen belge sorusunu karşılar. `false`: bende değil. */
+export function useSesSoru(fn: (soru: string) => boolean | Promise<boolean>, oncelik = 0) {
+  const ref = useRef(fn);
+  ref.current = fn;
+  useEffect(() => soruKaydet((s) => ref.current(s), oncelik), [oncelik]);
 }
 
 /** Tanıyıcıya verilecek özel adlar (belge başlıkları gibi). */

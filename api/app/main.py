@@ -13,8 +13,9 @@ from .active_guard import ACTIVE_CACHE, ActiveGuard
 from .auth import decode_token
 from .config import get_settings
 from .i18n import lang_from_request, translate
-from .routers import admin, audio, documents, me, qa, quiz, study, summaries, voice, youtube
+from .routers import admin, audio, documents, me, qa, quiz, study, summaries, two_factor as two_factor_router, voice, youtube
 from .store import StoreError, get_store
+from .two_factor import VERIFIED_CACHE, TwoFactorGuard, validate_config
 
 log = logging.getLogger(__name__)
 s = get_settings()
@@ -22,10 +23,16 @@ s = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_config(get_settings())   # EMAIL_2FA_ENABLED=true ama ayar eksikse başlamaz (yarım yapılandırma herkesi kilitler)
     try:
         await get_store().fail_stale_processing()
     except Exception:
         log.warning("Yarım kalan işler temizlenemedi", exc_info=True)
+    if get_settings().email_2fa_enabled:
+        try:
+            await get_store().purge_2fa()
+        except Exception:
+            log.warning("Süresi dolmuş 2FA kayıtları temizlenemedi", exc_info=True)
     cleaner = asyncio.create_task(audio_cache.cleanup_loop())
     yield
     cleaner.cancel()
@@ -43,6 +50,20 @@ async def _is_active(user_id: str) -> bool | None:
 # (403 yanıtı da CORS başlıklarını alsın). Yalnızca yönetici anahtarı yapılandırılmışken (üretimde) çalışır.
 app.add_middleware(ActiveGuard, decode=decode_token, lookup=_is_active, cache=ACTIVE_CACHE,
                    enabled=lambda: bool(get_settings().supabase_service_role_key))
+
+def _store():
+    """Testlerde bağımlılık geçersiz kılmaları (dependency_overrides) bekçide de geçerli olsun."""
+    return app.dependency_overrides.get(get_store, get_store)()
+
+
+async def _is_verified(session_id: str, user_id: str) -> bool:
+    return await _store().is_2fa_verified(session_id, user_id)
+
+
+# E-posta 2FA: doğrulanmamış oturumları, 2FA uç noktaları dışında durdurur. Yalnızca EMAIL_2FA_ENABLED=true iken çalışır.
+# ActiveGuard'dan SONRA eklenir (daha dış katman): 403 yanıtı CORS başlıklarını alır, devre dışı hesap kontrolü yine çalışır.
+app.add_middleware(TwoFactorGuard, decode=decode_token, is_verified=_is_verified, cache=VERIFIED_CACHE,
+                   enabled=lambda: get_settings().email_2fa_enabled)
 
 app.add_middleware(
     CORSMiddleware,
@@ -78,6 +99,7 @@ app.include_router(study.router)
 app.include_router(youtube.router)
 app.include_router(admin.router)
 app.include_router(voice.router)
+app.include_router(two_factor_router.router)
 
 
 @app.get("/health", include_in_schema=False)  # tek kamusal uç nokta (izleme için)

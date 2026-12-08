@@ -42,6 +42,25 @@ class Settings(BaseSettings):
     max_text_chars: int = 400_000
     max_uncompressed_mb: int = 300
     max_concurrent_extractions: int = 2
+    # ---- E-posta ile iki adımlı doğrulama (2FA) ----
+    # Açıkken parola doğru olsa da oturum, e-postaya gelen 6 haneli kod girilene dek API'ye erişemez. Ayrıntı: docs/EPOSTA_2FA.md
+    email_2fa_enabled: bool = False
+    email_2fa_secret: str = ""            # kod özetleri için HMAC anahtarı (en az 32 karakter): openssl rand -hex 32
+    email_2fa_code_ttl_s: int = 600       # kod geçerlilik süresi
+    email_2fa_max_attempts: int = 5       # kod başına hatalı deneme sınırı
+    email_2fa_resend_s: int = 60          # yeniden kod isteme aralığı
+    email_2fa_max_sends_per_hour: int = 5 # kullanıcı başına saatlik kod sayısı
+    email_2fa_session_days: int = 30      # doğrulanmış oturumun geçerlilik süresi (sonra yeniden kod istenir)
+    site_name: str = "yzders"             # e-postalarda görünen ad
+    smtp_host: str = ""                   # örn. smtp-relay.brevo.com
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""                   # örn. noreply@yzders.com (alan adı doğrulanmış olmalı)
+    smtp_from_name: str = "yzders"
+    smtp_starttls: bool = True            # 587 için true; 465 için smtp_ssl=true
+    smtp_ssl: bool = False
+    smtp_timeout_s: float = 15.0
     # ---- Sesli komut (STT) ----
     stt_provider: str = "openai"
     openai_api_key: str = ""
@@ -51,6 +70,13 @@ class Settings(BaseSettings):
     stt_timeout_s: float = 20.0
     stt_max_bytes: int = 400_000          # tek komut kaydı için üst sınır (yaklaşık 20-40 sn ses)
     daily_stt_requests: int = 300         # kullanıcı başına günlük komut sayısı (maliyet koruması)
+    # "Hey Asistan" uyandırma: tarayıcı konuşma kliplerini (en çok birkaç sn) sunucuya gönderir; komuttan AYRI sayaç
+    daily_wake_requests: int = 400        # kullanıcı başına günlük uyandırma kontrolü (sürekli dinleme maliyet koruması)
+    wake_max_bytes: int = 200_000         # tek uyandırma klibi için üst sınır (16 kHz WAV ≈ 6 sn)
+    cost_wake_avg_seconds: float = 2.5    # bir uyandırma klibinin ortalama süresi (maliyet tahmini)
+    # Sesli yanıt (kısa metinlerin TTS ile okunması) ve serbest cümle yorumlama (hızlı LLM)
+    speak_max_chars: int = 500            # /api/voice/speak tek istekte en çok karakter
+    daily_interpret_requests: int = 60    # kullanıcı başına günlük serbest cümle yorumlama (LLM)
     cost_stt_per_min: float = 0.0045      # USD / ses dakikası (gpt-transcribe); yönetim paneli TAHMİNİ
     cost_stt_avg_seconds: float = 3.0     # bir komutun ortalama süresi (tahmin için)
     # Yönetim paneli maliyet TAHMİNİ (USD / milyon token). Varsayılanlar, Claude Platform fiyat sayfasına göre

@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, hataMesaji, DURUM, type Belge } from "@/lib/api";
 import { vurguIsaretle } from "@/lib/vurgu";
 import { BOLUMLER, BOLUM_IDLERI, type BolumId } from "@/lib/bolumler";
-import { useSesKomutlari, useSesMetin } from "@/lib/ses/useSesKomutlari";
+import { useSesKomutlari, useSesMetin, useSesSoru } from "@/lib/ses/useSesKomutlari";
 import { dikteIste, onayIste } from "@/lib/ses/kayit";
 import { testIstegi } from "@/lib/ses/komutlar";
 import { istekBirak } from "@/lib/ses/bolumGecis";
@@ -106,6 +106,14 @@ export default function BelgeDetay({ id }: { id: string }) {
     if (!p) return false;
     istekBirak(id, { tur: "test", adet: p.adet, zorluk: p.zorluk });
     git("test");
+    return true;
+  });
+
+  // Serbest cümleyle gelen soru ("bu belgenin ana fikri ne?"): başka bölümdeyse Soru-Cevap bölümüne geçip orada cevaplanır
+  useSesSoru((soru) => {
+    if (bolum === "soru") return false;                 // bölümde SoruCevap kendisi karşılar
+    istekBirak(id, { tur: "soru", metin: soru });
+    git("soru");
     return true;
   });
 

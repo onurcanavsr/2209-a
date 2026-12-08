@@ -1,5 +1,7 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { jwtSessionId } from "@/lib/jwt";
+import { DOGRULAMA_YOLU, IKI_ADIM_CEREZ, dogrulamaGerekli } from "@/lib/ikiAdim";
 
 // Girişsiz erişime açık sayfalar ("/" tanıtım sayfasıdır; girişli kullanıcıya Çalışma Alanı gösterilir)
 const PUBLIC = ["/giris", "/kayit", "/parola-sifirla", "/aydinlatma", "/kullanim-sartlari", "/auth/callback"];
@@ -25,6 +27,19 @@ export async function middleware(req: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser();
   const path = req.nextUrl.pathname;
   const isPublic = path === "/" || PUBLIC.some((p) => path === p || path.startsWith(p + "/"));
+
+  // E-posta 2FA: giriş yapmış ama kodu girmemiş oturum yalnızca doğrulama sayfasına gidebilir (gerçek kapı API'dedir)
+  if (user) {
+    const { data: { session } } = await supabase.auth.getSession();   // jeton yukarıda getUser ile doğrulandı
+    const sid = jwtSessionId(session?.access_token);
+    const dogrulandi = !!sid && req.cookies.get(IKI_ADIM_CEREZ)?.value === sid;
+    if (dogrulamaGerekli(path, true, dogrulandi)) {
+      const url = req.nextUrl.clone();
+      url.pathname = DOGRULAMA_YOLU;
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
+  }
 
   if (!user && !isPublic) {
     const url = req.nextUrl.clone();

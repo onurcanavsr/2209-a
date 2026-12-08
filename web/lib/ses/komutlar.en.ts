@@ -18,6 +18,7 @@ export const KOMUTLAR_EN: Record<string, KomutCeviri> = {
   "tur.baslat": { ad: "Start the guided tour", ifadeler: ["guided tour", "start tour", "start the tour", "show me around", "take a tour"] },
   "dil.tr": { ad: "Switch to Turkish", ifadeler: ["switch to turkish", "turkish", "speak turkish", "change language to turkish"] },
   "dil.en": { ad: "Switch to English", ifadeler: ["switch to english", "english", "speak english", "change language to english"] },
+  "dinleme.kapat": { ad: "Turn off voice wake-up", ifadeler: ["stop listening", "turn off listening", "turn off wake up", "disable wake up"] },
   // ---- belge sayfasında: bölümlere geçiş ----
   "bolum.soru": { ad: "Ask the Document section", ifadeler: ["ask the document section", "questions and answers", "q and a", "go to questions", "questions section"] },
   "bolum.ozet": { ad: "Summary section", ifadeler: ["summary section", "go to summary", "summary page", "go to the summary"] },

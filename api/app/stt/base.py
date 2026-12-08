@@ -10,6 +10,7 @@ class STTProvider(ABC):
 
     @abstractmethod
     async def transcribe(self, audio: bytes, filename: str, mime: str, hints: list[str] | None = None,
-                         language: str | None = None) -> str:
+                         language: str | None = None, wake: bool = False) -> str:
         """Kısa bir ses kaydını (komut) metne çevirir (language: 'tr' | 'en'; verilmezse sağlayıcının varsayılanı).
-        Konuşma yoksa boş metin döner. `hints`: kullanıcının kendi belge başlıkları gibi tanımayı kolaylaştıran özel adlar."""
+        Konuşma yoksa boş metin döner.
+        `wake=True`: klip bir komut değil, "Hey Asistan" uyandırma cümlesi (ve varsa hemen ardından kısa bir komut) olabilir. `hints`: kullanıcının kendi belge başlıkları gibi tanımayı kolaylaştıran özel adlar."""
