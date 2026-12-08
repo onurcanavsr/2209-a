@@ -4,7 +4,7 @@ import { apiFetch, hataMesaji } from "@/lib/api";
 import { Ozet } from "@/lib/markdown";
 import { dikteIste, onayIste, sesDuyur } from "@/lib/ses/kayit";
 import { istekAl } from "@/lib/ses/bolumGecis";
-import { useSesKomutlari } from "@/lib/ses/useSesKomutlari";
+import { useSesKomutlari, useSesSoru } from "@/lib/ses/useSesKomutlari";
 import { useT } from "@/lib/i18n/client";
 
 type Kaynak = { position: number; snippet: string };
@@ -100,6 +100,12 @@ export default function SoruCevap({ docId }: { docId: string }) {
   }
 
   // ---- Sesli komutlar ----
+  useSesSoru(async (soru) => {
+    if (calisiyor) return false;
+    setSoru(soru);
+    await gonder(soru, true);
+    return true;
+  }, 1);
   useSesKomutlari({
     "soru.sor": () => {
       if (calisiyor) return false;

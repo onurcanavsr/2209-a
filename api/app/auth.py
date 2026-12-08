@@ -16,6 +16,7 @@ class CurrentUser:
     id: str
     email: str | None
     role: str  # "student" | "admin"
+    session_id: str | None = None   # Supabase oturum kimliği (2FA doğrulaması oturuma bağlanır)
 
 
 def _unauthorized(detail: str = "Giriş yapmanız gerekiyor") -> HTTPException:
@@ -52,7 +53,7 @@ def get_current_user(
         raise _unauthorized("Oturum geçersiz veya süresi dolmuş")
     # Rol, kullanıcının değiştiremeyeceği app_metadata içinden okunur
     role = (claims.get("app_metadata") or {}).get("role", "student")
-    return CurrentUser(id=claims["sub"], email=claims.get("email"), role=role)
+    return CurrentUser(id=claims["sub"], email=claims.get("email"), role=role, session_id=claims.get("session_id"))
 
 
 def require_admin(user: CurrentUser = Depends(get_current_user)) -> CurrentUser:

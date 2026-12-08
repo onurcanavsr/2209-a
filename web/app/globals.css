@@ -34,6 +34,8 @@ input[type=text],input[type=email],input[type=password]{width:100%;font:inherit;
 .msg.err{background:var(--errbg);color:var(--err)}
 .msg.ok{background:var(--okbg);color:var(--ok)}
 .links{margin:18px 0 0;display:flex;gap:16px;flex-wrap:wrap}
+.linkbtn{background:none;border:0;padding:0;color:var(--pri);text-decoration:underline;font:inherit;cursor:pointer}
+.linkbtn:disabled{color:var(--mut);cursor:default;text-decoration:none}
 .sub{color:var(--mut);margin:0 0 22px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .drop{border:2px dashed var(--bd);border-radius:14px;padding:26px;text-align:center;background:var(--bg)}
@@ -101,6 +103,11 @@ details summary{cursor:pointer;font-weight:700;margin:8px 0}
 .ses-btn.dinliyor{background:var(--pri);color:var(--pri-t);border-color:transparent;animation:ses-nabiz 1.2s ease-in-out infinite}
 @keyframes ses-nabiz{0%,100%{box-shadow:0 0 0 0 rgba(43,107,112,.5)}50%{box-shadow:0 0 0 8px rgba(43,107,112,0)}}
 @media (prefers-reduced-motion:reduce){.ses-btn.dinliyor{animation:none}}
+/* Mikrofon açık göstergesi (sesle uyandırma açıkken): kırmızı nokta + metin; hareket azaltma tercihinde nabız yok */
+.ses-canli{display:inline-flex;align-items:center;gap:6px;font-size:.85rem;font-weight:600;color:var(--err,#b3261e);border:1px solid currentColor;border-radius:999px;padding:3px 10px}
+.ses-nokta{width:9px;height:9px;border-radius:50%;background:currentColor;animation:ses-canli-nabiz 1.4s ease-in-out infinite}
+@keyframes ses-canli-nabiz{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.ses-nokta{animation:none}}
 .ses-duyulan{color:var(--mut);font-size:.85rem;max-width:14ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ses-dlg{background:var(--surf);color:var(--txt);border:1px solid var(--bd);border-radius:14px;padding:22px 26px;max-width:min(560px,92vw)}
 .ses-dlg::backdrop{background:rgba(0,0,0,.5)}
@@ -236,7 +243,8 @@ main.sade:has(> .ana){max-width:none;padding:0}
 }
 @media (max-width:56rem){
   .kabuk .ses-btn{position:fixed;right:16px;bottom:16px;z-index:25;border-radius:999px;padding:12px 18px;box-shadow:var(--golge)}
-  .kabuk .ses-duyulan{position:fixed;right:16px;bottom:70px;z-index:25;max-width:60vw;background:var(--surf);border:1px solid var(--bd);border-radius:10px;padding:4px 10px}
+  .kabuk .ses-canli{position:fixed;right:16px;bottom:70px;z-index:25;background:var(--surf)}
+  .kabuk .ses-duyulan{position:fixed;right:16px;bottom:110px;z-index:25;max-width:60vw;background:var(--surf);border:1px solid var(--bd);border-radius:10px;padding:4px 10px}
 }
 
 /* ===== Tanıtım turu (driver.js) – açık/koyu temaya uyumlu ===== */

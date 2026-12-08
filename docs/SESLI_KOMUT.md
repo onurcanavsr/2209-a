@@ -40,6 +40,45 @@ Düğmeye bas → bip → konuş. Sayfaya göre geçerli komutlar değişir; "ya
 
 Şık harfleri (be/de/ce) sesli olarak birbirine karışabilir; **"birinci, ikinci, üçüncü, dördüncü şık"** daha güvenilirdir. Sistem emin olamazsa tahmin yürütmez, tekrar ister.
 
+## "Hey Asistan" ile uyandırma (eller serbest)
+Üst çubuktaki **Sesle uyandırma: kapalı** düğmesi açılınca sayfa açık olduğu sürece "Hey Asistan" beklenir. Duyulunca bip çalar,
+komut söylenir (Esc ya da düğmeyle iptal), komut yine sunucuda tanınıp çalıştırılır, ardından dinleme kendiliğinden sürer.
+Aynı cümlede de söylenebilir: **"Hey Asistan, koyu tema"** (cümlenin devamı doğrudan çalışır; ikinci kayıt ve ek tanıma yok).
+Tercih tarayıcıda hatırlanır (`localStorage: uyandirma`). Açıkken ekranda kırmızı **Mikrofon açık** göstergesi durur;
+**"dinlemeyi kapat"** (ya da "Hey Asistan, dinlemeyi kapat") ve düğme dinlemeyi kapatır.
+
+- **Tarayıcı fark etmez, kurulum/indirme yok:** mevcut altyapı kullanılır (tarayıcı mikrofonu → sunucuda tanıma). Tarayıcıya özel konuşma servisi
+  (Web Speech API) KULLANILMAZ; Chrome, Edge, Brave, Opera, Firefox, Safari aynı çalışır. Ses `ScriptProcessorNode` ile alınıp 16 kHz WAV'a
+  çevrilir (`web/lib/ses/wav.ts`); MediaRecorder bile gerekmez.
+- **Maliyet nasıl sınırlanır** (sürekli dinleme her sesi göndermez):
+  1. Tarayıcıda ses eşiği: sessizlik ve gürültü gönderilmez (`klipYakalayici.ts`, ortam gürültüsüne uyum sağlar).
+  2. Yalnızca 0,35–4,5 sn'lik konuşma gönderilir; uzun konuşma (sohbet, TV, ders anlatımı) atılır.
+  3. İstemci dakikada en çok 10 klip gönderir (`HizSiniri`).
+  4. Sunucuda günlük sınır: `DAILY_WAKE_REQUESTS` (varsayılan 400), komut hakkından (`DAILY_STT_REQUESTS`) ayrıdır. Dolunca özellik kendini kapatır,
+     düğmeyle komut vermeye devam edilir. Kullanım `stt_wake` olarak yönetim panelinde görünür; maliyet tahmini `COST_WAKE_AVG_SECONDS` ile hesaplanır.
+  Gerçek maliyet = klip sayısı × süre × `COST_STT_PER_MIN`; üst sınır: 400 klip × ~2,5 sn ≈ 17 dk/gün/kullanıcı.
+- **Gizlilik:** açıkken mikrofon sürekli dinlenir; yalnızca kısa klipler tanıma servisine gider, diske yazılmaz, metin günlüğe yazılmaz.
+  `web/app/aydinlatma/page.tsx` bu bilgiyi içerir; hukukçunuzla netleştirin. Özellik varsayılan olarak KAPALIDIR, kullanıcı kendisi açar.
+- **Sınırlar:** sekme açık olmalıdır (arka planda tarayıcı mikrofonu kısabilir, uygulama kapalıyken uyanmaz). Sayfa yenilenince bazı tarayıcılar
+  sesi bir tıklamaya kadar askıda tutar; ilk tıklama/tuşta dinleme sürer. "Hey asistan"ın "hay asistan", "hey asistant" gibi yazımları kabul edilir
+  (`uyandirma.test.ts`). Ekran okuyucu uyandırma cümlesini yüksek sesle okursa kendini uyandırabilir; bu yüzden düğme etiketi ve duyurular cümleyi içermez.
+- **Cümleyi değiştirmek:** `uyandirma.ts` içindeki `UYANDIRMA` düzenli ifadesi, `uyandirma.test.ts` ve `api/app/stt/vocab.py` (`WAKE_KEYWORDS`).
+
+## Sesli yanıt (`/api/voice/speak`)
+**Sesli yanıt: kapalı** düğmesi açılınca komut sonuçları, soru-cevap cevapları, test soruları ve takip istemleri sesli okunur (mevcut TTS sağlayıcısı;
+edge ücretsiz). En yeni yanıt öncekini keser; uzun cevaplar cümle sınırlarında parçalanıp art arda çalınır. Çalarken uyandırma dinleyicisi susar
+(kendi sesini duymasın). Kota: günlük `DAILY_TTS_CHARS` (belge okumasıyla ortak); dolunca sesli yanıt kendini kapatır. Kısa tekrarlayan yanıtlar
+sunucuda bellekte önbelleğe alınır. **Ekran okuyucu kullananlar için kapalı kalmalıdır** (çift okuma olur); varsayılan kapalıdır.
+
+## Serbest cümle anlama (`/api/voice/interpret`)
+Sabit sözlüğe uymayan cümleyi (ör. "ekran çok parlak", "bu belgenin ana fikri ne?") hızlı LLM (`LLM_MODEL_FAST`) yorumlar. Sıra: birebir komut →
+belge adı/"3. soruya git" → yaklaşık komut → **yorumlayıcı** (yalnızca bu üçü tutmazsa, yani ek maliyet nadiren oluşur).
+- Model yalnızca istemcinin o an geçerli olarak gönderdiği komut kimliklerinden birini seçebilir; sunucu kimliği tekrar doğrular, aksi halde "yok" döner.
+- **Geri alınamaz/oturumu etkileyen komutlar yorumlayıcıya hiç verilmez** (`YORUM_DISI`: çıkış, belge/test/soru geçmişi silme, dinlemeyi kapat); bunlar yalnızca
+  sabit ifadeyle çalışır, silmelerde ayrıca sesli onay istenir.
+- Belge sayfasında bir belge sorusu ise (`ask`) soru Belgeye Soru Sor'a iletilir (başka bölümdeyse oraya geçilir) ve cevap sesli duyurulur.
+- Günlük sınır: `DAILY_INTERPRET_REQUESTS` (varsayılan 60); `interpret` olarak yönetim panelinde görünür. `ANTHROPIC_API_KEY` yoksa özellik kapalıdır.
+
 ## Yeni arayüzle birlikte çalışma (sol menü ve bölümler)
 Belge sayfası artık bölümlere ayrılmıştır (`/belge/<id>?b=soru|ozet|test|dinle|metin|notlar|kartlar|imler`); aynı anda yalnızca bir bölüm ekrandadır. Bunun sesli komutlara etkisi:
 - Bir bölümün komutları (şık seçme, cevabı oku, özetle, oku…) yalnızca o bölüm açıkken geçerlidir.
@@ -60,10 +99,10 @@ Yeni bir bileşende komut bağlamak için `useSesKomutlari({ "id": () => {...} }
 - **Dosya yükleme penceresi sesle açılamaz** (tarayıcılar gerçek tıklama ister). "Dosya yükle" komutu düğmeye odaklanır;
   açmak için bir kez Boşluk/Enter gerekir. Tam elsiz kullanım için işletim sistemi ses kontrolü (Windows Ses Erişimi, macOS/iOS Voice Control, Android Voice Access) ya da anahtar cihazı gerekir.
 - **Giriş (e-posta/şifre) sesle yapılamaz**; şifre alanına konuşmak güvenli değildir. Parola yöneticisi ya da cihaz kilidiyle oturum açık tutulmalıdır.
-- Sürekli dinleme (eller serbest) yoktur: her komut için düğmeye basılır (takip soruları hariç, onlar kendiliğinden açılır).
-  Okuma sürerken düğmeye basılırsa okuma duraklar; "devam et" ile sürer.
-- Cevap ve test metinleri **ekran okuyucunun canlı bölgesiyle** okunur; ekran okuyucusu olmayan kullanıcılar için bunları
-  sesli okuyan bir mod (TTS) henüz yoktur. Kendi sesini duyma riskine karşı, takip sorularında istem uzunluğuna göre kısa bir bekleme uygulanır.
+- Varsayılan olarak her komut için düğmeye basılır (takip soruları hariç, onlar kendiliğinden açılır). Eller serbest kullanım için
+  üstteki **Sesle uyandırma** düğmesi açılır (aşağıya bakın). Okuma sürerken düğmeye basılırsa okuma duraklar; "devam et" ile sürer.
+- Cevap ve test metinleri **ekran okuyucunun canlı bölgesiyle** okunur; ekran okuyucusu olmayanlar için **Sesli yanıt** düğmesi vardır (yukarıya bakın).
+  Kendi sesini duyma riskine karşı, sesli yanıt kapalıyken takip sorularında istem uzunluğuna göre kısa bir bekleme uygulanır.
 - İnternet bağlantısı gerekir; gecikme ağa ve tanıma servisine bağlıdır.
 
 ## Elle test matrisi (gerçek cihazlarda)

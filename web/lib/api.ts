@@ -37,7 +37,15 @@ export async function apiFetch(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${session.access_token}`);
   headers.set("X-Lang", currentLang());   // API hata iletilerini, özet/cevap/test dilini ve sesi buna göre seçer
-  return fetch(`${process.env.NEXT_PUBLIC_API_URL}${path}`, { ...init, headers });
+  const r = await fetch(`${process.env.NEXT_PUBLIC_API_URL}${path}`, { ...init, headers });
+  // E-posta 2FA: oturum açık ama kod girilmemiş (ya da doğrulama süresi dolmuş) → doğrulama sayfası
+  if (r.status === 403 && window.location.pathname !== "/dogrulama") {
+    try {
+      const j = await r.clone().json();
+      if (j?.code === "2fa_required") window.location.href = "/dogrulama";
+    } catch {}
+  }
+  return r;
 }
 
 export async function hataMesaji(r: Response, varsayilan: string) {

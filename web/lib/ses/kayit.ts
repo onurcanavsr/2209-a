@@ -82,6 +82,28 @@ export async function metinDene(metin: string): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Serbest cümle yorumlayıcı ("bu belgenin ana fikri ne?") bir SORU bulduğunda onu açık belgeye iletir.
+// SoruCevap bölümü ekrandaysa kendisi (yüksek öncelik) cevaplar; başka bölümdeyse BelgeDetay bölüme geçirip soruyu bırakır.
+type SoruGirdi = { fn: (soru: string) => boolean | Promise<boolean>; oncelik: number; sira: number };
+const sorular: SoruGirdi[] = [];
+export function soruKaydet(fn: SoruGirdi["fn"], oncelik = 0): () => void {
+  const g: SoruGirdi = { fn, oncelik, sira: ++sayac };
+  sorular.push(g);
+  return () => { const i = sorular.indexOf(g); if (i >= 0) sorular.splice(i, 1); };
+}
+/** Şu an bir belgeye soru gönderilebilir mi (belge sayfası açık mı)? */
+export function soruVar(): boolean {
+  return sorular.length > 0;
+}
+export async function soruGonder(soru: string): Promise<boolean> {
+  const sirali = [...sorular].sort((a, b) => b.oncelik - a.oncelik || b.sira - a.sira);
+  for (const g of sirali) {
+    if (await g.fn(soru)) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Takip konuşması: komut, kullanıcıdan bir cümle daha ister (soru metni, evet/hayır, "hangisi?").
 // SesDugmesi komuttan sonra bunu görür, kısa bir bekleme + bip ile mikrofonu KENDİLİĞİNDEN yeniden açar.
 export type DikteIstegi = { istem: string; uygula: (metin: string) => void | Promise<void> };

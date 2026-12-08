@@ -24,6 +24,7 @@ export const KOMUTLAR: KomutTanimi[] = [
   { id: "tur.baslat", ad: "Tanıtım turunu başlat", ifadeler: ["tanıtım turu", "turu başlat", "tanıtımı başlat", "uygulamayı tanıt", "nasıl kullanılır"] },
   { id: "dil.tr", ad: "Türkçeye geç", ifadeler: ["türkçeye geç", "türkçe", "dili türkçe yap", "türkçe konuş"] },
   { id: "dil.en", ad: "İngilizceye geç", ifadeler: ["ingilizceye geç", "ingilizce", "dili ingilizce yap", "ingilizce konuş"] },
+  { id: "dinleme.kapat", ad: "Sesle uyandırmayı kapat", ifadeler: ["dinlemeyi kapat", "uyandırmayı kapat", "sesle uyandırmayı kapat", "dinlemeyi bırak"] },
   // ---- belge sayfasında: bölümlere geçiş (sol menüdeki bölümler) ----
   { id: "bolum.soru", ad: "Belgeye soru sor bölümü", ifadeler: ["soru sorma bölümü", "soru cevap bölümü", "soru cevap", "belgeye soru sor bölümü"] },
   { id: "bolum.ozet", ad: "Özet bölümü", ifadeler: ["özet bölümü", "özete git", "özet sayfası"] },

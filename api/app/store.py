@@ -1,7 +1,7 @@
 """Veri erişim katmanı. Supabase PostgREST üzerinden service role ile çalışır;
 HER sorgu açıkça user_id ile sınırlandırılır (kullanıcılar birbirinin verisini göremez)."""
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import httpx
 
@@ -311,6 +311,56 @@ class SupabaseStore:
         return r.json()
 
 
+    # ---- E-posta 2FA (migrations/0011_email_2fa.sql). Anahtar: Supabase oturum kimliği (JWT `session_id`) ----
+    async def get_2fa_challenge(self, session_id: str) -> dict | None:
+        r = await self._c().get("/login_2fa_challenges", params={
+            "select": "session_id,user_id,code_hash,expires_at,attempts,sent_at", "session_id": f"eq.{session_id}", "limit": "1"})
+        self._check(r)
+        rows = r.json()
+        return rows[0] if rows else None
+
+    async def put_2fa_challenge(self, session_id: str, user_id: str, code_hash: str, expires_at: datetime) -> None:
+        """Oturum başına tek bekleyen kod: yeni kod eskisini ezer, deneme sayacı sıfırlanır."""
+        now = datetime.now(timezone.utc).isoformat()
+        r = await self._c().post("/login_2fa_challenges", params={"on_conflict": "session_id"},
+                                 json={"session_id": session_id, "user_id": user_id, "code_hash": code_hash,
+                                       "expires_at": expires_at.isoformat(), "attempts": 0, "sent_at": now},
+                                 headers={"Prefer": "resolution=merge-duplicates"})
+        self._check(r)
+
+    async def bump_2fa_attempts(self, session_id: str) -> int | None:
+        """Hatalı deneme sayacını ATOMİK artırır (SQL işlevi); yeni değeri döndürür, kod yoksa None."""
+        r = await self._c().post("/rpc/login_2fa_bump", json={"p_session": session_id})
+        self._check(r)
+        v = r.json()
+        return int(v) if v is not None else None
+
+    async def delete_2fa_challenge(self, session_id: str) -> None:
+        r = await self._c().delete("/login_2fa_challenges", params={"session_id": f"eq.{session_id}"})
+        self._check(r)
+
+    async def mark_2fa_verified(self, session_id: str, user_id: str, expires_at: datetime) -> None:
+        r = await self._c().post("/login_2fa_sessions", params={"on_conflict": "session_id"},
+                                 json={"session_id": session_id, "user_id": user_id,
+                                       "verified_at": datetime.now(timezone.utc).isoformat(), "expires_at": expires_at.isoformat()},
+                                 headers={"Prefer": "resolution=merge-duplicates"})
+        self._check(r)
+
+    async def is_2fa_verified(self, session_id: str, user_id: str) -> bool:
+        r = await self._c().get("/login_2fa_sessions", params={
+            "select": "session_id", "session_id": f"eq.{session_id}", "user_id": f"eq.{user_id}",
+            "expires_at": f"gt.{datetime.now(timezone.utc).isoformat()}", "limit": "1"})
+        self._check(r)
+        return bool(r.json())
+
+    async def purge_2fa(self) -> None:
+        """Süresi dolmuş kodları ve doğrulanmış oturum kayıtlarını siler (başlangıçta çağrılır)."""
+        now = datetime.now(timezone.utc).isoformat()
+        for table in ("login_2fa_challenges", "login_2fa_sessions"):
+            r = await self._c().delete(f"/{table}", params={"expires_at": f"lt.{now}"})
+            self._check(r)
+
+
 _store: SupabaseStore | None = None
 
 
@@ -319,3 +369,4 @@ def get_store() -> SupabaseStore:
     if _store is None:
         _store = SupabaseStore()
     return _store
+

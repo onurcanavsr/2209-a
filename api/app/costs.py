@@ -18,7 +18,10 @@ OUT_ASK_TOKENS = 400
 OUT_QUIZ_TOKENS = 2_000
 OUT_CARDS_TOKENS = 1_500
 
-KNOWN_ACTIONS = ("summarize", "ask", "quiz", "cards", "tts", "stt", "upload")
+OUT_INTERPRET_TOKENS = 80       # serbest cümle yorumlama: kısa JSON yanıtı
+IN_INTERPRET_CHARS = 2_500      # komut listesi + cümle
+
+KNOWN_ACTIONS = ("summarize", "ask", "quiz", "cards", "tts", "stt", "stt_wake", "interpret", "upload")
 
 
 def _tokens(chars: float, s: Any) -> float:
@@ -52,4 +55,8 @@ def estimate_cost(action: str, units: int, s: Any) -> float:
         return units / 1_000_000 * float(s.cost_tts_per_mchar) if s.tts_provider == "azure" else 0.0
     if action == "stt":   # birim = komut sayısı; süre kaydedilmediğinden ortalama süreyle tahmin edilir
         return units * float(s.cost_stt_avg_seconds) / 60 * float(s.cost_stt_per_min)
+    if action == "stt_wake":   # birim = uyandırma klibi sayısı
+        return units * float(s.cost_wake_avg_seconds) / 60 * float(s.cost_stt_per_min)
+    if action == "interpret":  # birim = yorumlanan cümle sayısı (hızlı model)
+        return units * _usd(_tokens(IN_INTERPRET_CHARS, s), OUT_INTERPRET_TOKENS, *fast)
     return 0.0
