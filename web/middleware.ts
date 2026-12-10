@@ -4,7 +4,7 @@ import { jwtSessionId } from "@/lib/jwt";
 import { DOGRULAMA_YOLU, IKI_ADIM_CEREZ, dogrulamaGerekli } from "@/lib/ikiAdim";
 
 // Girişsiz erişime açık sayfalar ("/" tanıtım sayfasıdır; girişli kullanıcıya Çalışma Alanı gösterilir)
-const PUBLIC = ["/giris", "/kayit", "/parola-sifirla", "/aydinlatma", "/kullanim-sartlari", "/auth/callback"];
+const PUBLIC = ["/giris", "/kayit", "/parola-sifirla", "/aydinlatma", "/kullanim-sartlari", "/auth/callback", "/rota/abonelik"];
 
 export async function middleware(req: NextRequest) {
   let res = NextResponse.next({ request: req });

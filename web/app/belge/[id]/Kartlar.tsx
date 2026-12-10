@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, hataMesaji } from "@/lib/api";
 import { useT } from "@/lib/i18n/client";
 
-type Kart = { id: string; front: string; back: string; source: "manual" | "ai"; created_at: string };
+type Kart = { id: string; front: string; back: string; source: "manual" | "ai" | "quiz"; created_at: string };
 
 function karistir(n: number): number[] {
   const a = Array.from({ length: n }, (_, i) => i);

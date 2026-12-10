@@ -9,11 +9,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import audio_cache
+from .activity import ActivityTracker
 from .active_guard import ACTIVE_CACHE, ActiveGuard
 from .auth import decode_token
 from .config import get_settings
 from .i18n import lang_from_request, translate
-from .routers import admin, audio, documents, me, qa, quiz, study, summaries, two_factor as two_factor_router, voice, youtube
+from .routers import admin, audio, documents, me, qa, quiz, roadmap, study, summaries, two_factor as two_factor_router, voice, youtube
 from .store import StoreError, get_store
 from .two_factor import VERIFIED_CACHE, TwoFactorGuard, validate_config
 
@@ -46,6 +47,15 @@ async def _is_active(user_id: str) -> bool | None:
     return None if p is None else bool(p.get("is_active", True))
 
 
+async def _touch_activity(user_id: str) -> None:
+    from .roadmap.service import local_today
+    await _store().rpc("touch_activity", {"p_user": user_id, "p_date": local_today(None).isoformat()})
+
+
+# Öğrenme rotası: "bugün siteye girdi mi?" bilgisi (hatırlatma e-postaları için). Bekçilerden sonra çalışır (en içte).
+app.add_middleware(ActivityTracker, decode=decode_token, touch=_touch_activity,
+                   enabled=lambda: get_settings().roadmap_enabled and bool(get_settings().supabase_service_role_key))
+
 # Devre dışı hesapları mevcut jetonlarıyla bile durdurur. CORS'tan ÖNCE eklenir ki CORS en dışta kalsın
 # (403 yanıtı da CORS başlıklarını alsın). Yalnızca yönetici anahtarı yapılandırılmışken (üretimde) çalışır.
 app.add_middleware(ActiveGuard, decode=decode_token, lookup=_is_active, cache=ACTIVE_CACHE,
@@ -69,7 +79,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in s.cors_origins.split(",") if o.strip()],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-Lang"],
 )
 
@@ -100,6 +110,8 @@ app.include_router(youtube.router)
 app.include_router(admin.router)
 app.include_router(voice.router)
 app.include_router(two_factor_router.router)
+app.include_router(roadmap.router)
+app.include_router(roadmap.public_router)
 
 
 @app.get("/health", include_in_schema=False)  # tek kamusal uç nokta (izleme için)

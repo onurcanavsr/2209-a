@@ -7,6 +7,7 @@ import SesDugmesi from "./SesDugmesi";
 import Tur from "./Tur";
 import { BelgeBaglamSaglayici, useBelgeBilgi } from "./BelgeBaglam";
 import { BOLUMLER, YONETIM, Ikon, belgeIdYoldan } from "@/lib/bolumler";
+import { ROTA_ACIK } from "@/lib/rota/bayrak";
 import { SITE_ADI } from "@/lib/site";
 import { useLang, useT } from "@/lib/i18n/client";
 import { LOCALE } from "@/lib/i18n/core";
@@ -106,6 +107,11 @@ function KenarMenu({ admin, kapat }: { admin: boolean; kapat: () => void }) {
           <li>
             <Link href="/" className="nav-oge" aria-current={yol === "/" ? "page" : undefined}><Ikon ad="ana" />{t("Ana sayfa")}</Link>
           </li>
+          {ROTA_ACIK && (
+            <li>
+              <Link href="/rota" className="nav-oge" aria-current={yol.startsWith("/rota") ? "page" : undefined}><Ikon ad="rota" />{t("Öğrenme Rotası")}</Link>
+            </li>
+          )}
           {BOLUMLER.map((b) => {
             const etkin = bolum === b.id;
             return (

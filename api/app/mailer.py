@@ -16,7 +16,7 @@ class MailError(Exception):
     pass
 
 
-def _send_sync(to: str, subject: str, text: str, html: str | None) -> None:
+def _send_sync(to: str, subject: str, text: str, html: str | None, headers: dict[str, str] | None = None) -> None:
     s = get_settings()
     if not s.smtp_host:
         raise MailError("SMTP yapılandırılmamış")
@@ -26,6 +26,10 @@ def _send_sync(to: str, subject: str, text: str, html: str | None) -> None:
     msg["From"] = formataddr((s.smtp_from_name, s.smtp_from))
     msg["To"] = to
     msg["Subject"] = subject
+    for k, v in (headers or {}).items():     # ör. List-Unsubscribe; satır sonu içeren değer reddedilir
+        if any(c in k + v for c in "\r\n"):
+            raise MailError("Geçersiz başlık")
+        msg[k] = v
     msg.set_content(text)
     if html:
         msg.add_alternative(html, subtype="html")
@@ -45,5 +49,6 @@ def _send_sync(to: str, subject: str, text: str, html: str | None) -> None:
         raise MailError(type(e).__name__) from e   # ayrıntı (kimlik bilgisi içerebilir) günlüğe taşınmaz
 
 
-async def send_mail(to: str, subject: str, text: str, html: str | None = None) -> None:
-    await asyncio.to_thread(_send_sync, to, subject, text, html)
+async def send_mail(to: str, subject: str, text: str, html: str | None = None,
+                    headers: dict[str, str] | None = None) -> None:
+    await asyncio.to_thread(_send_sync, to, subject, text, html, headers)

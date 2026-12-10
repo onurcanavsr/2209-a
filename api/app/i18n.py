@@ -59,6 +59,31 @@ def get_lang(request: Request) -> Lang:
 # ---------------------------------------------------------------------------------------------
 # Sabit iletiler (Türkçe cümle → İngilizce). Sondaki noktalama çeviride korunur; anahtarlar noktasızdır.
 EN: dict[str, str] = {
+    # öğrenme rotası (Faz 17)
+    "Rota bulunamadı": "Roadmap not found",
+    "Aşama bulunamadı": "Stage not found",
+    "Görev bulunamadı": "Task not found",
+    "Ölçüm bulunamadı": "Assessment not found",
+    "Bağlantı geçersiz": "This link is invalid",
+    "Bu özellik şu anda kapalı": "This feature is currently turned off",
+    "Bu belge için zaten etkin bir rota var": "There is already an active roadmap for this document",
+    "Bu görev otomatik doğrulanır": "This task is verified automatically",
+    "Bu ölçüm zaten tamamlandı": "This assessment has already been completed",
+    "Bu ölçümün zamanı henüz gelmedi": "It is not time for this assessment yet",
+    "Geçersiz saat dilimi": "Invalid time zone",
+    "Görev çok kısa sürede tamamlanamaz; en az 1 dakika çalışın": "A task cannot be completed that quickly; study for at least 1 minute",
+    "Kalıcılık günleri 7-30 olmalı": "Retention days must be between 7 and 30",
+    "Çalışma günleri 1-7 olmalı": "Study days must be between 1 and 7",
+    "RESEARCH_SALT ayarlanmamış (en az 16 karakter)": "RESEARCH_SALT is not set (at least 16 characters)",
+    "Rota en fazla 180 gün olabilir": "A roadmap can be at most 180 days long",
+    "Seçilen tarih aralığında çalışma günü yok": "There are no study days in the selected date range",
+    "Sınav tarihi başlangıçtan sonra olmalı": "The exam date must be after the start date",
+    "Sınav tarihi bugünden sonra olmalı (en fazla 180 gün)": "The exam date must be after today (at most 180 days)",
+    "Tamamlanmış rota değiştirilemez": "A completed roadmap cannot be changed",
+    "Ön test bu rota için gerekli değil": "The pre-test is not required for this roadmap",
+    "Önce görevi başlatın": "Start the task first",
+    "Önce testi çözün": "Take the quiz first",
+    "Önce ön testi tamamlayın": "Complete the pre-test first",
     # kimlik / yetki
     "Giriş yapmanız gerekiyor": "You need to sign in",
     "Oturum geçersiz veya süresi dolmuş": "Your session is invalid or has expired",
@@ -218,6 +243,8 @@ def _plural(n: str, one: str, many: str) -> str:
 
 
 PATTERNS: list[tuple[re.Pattern, Callable[[re.Match], str]]] = [
+    (re.compile(r"^Günlük konu çıkarma sınırına \((\d+)\) ulaştınız$"),
+     lambda m: f"You have reached the daily topic extraction limit ({m[1]})"),
     (re.compile(r"^Günlük özet sınırına \((\d+)\) ulaştınız$"),
      lambda m: f"You have reached the daily summary limit ({m[1]})"),
     (re.compile(r"^Günlük soru sınırına \((\d+)\) ulaştınız$"),
