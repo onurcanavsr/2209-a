@@ -86,6 +86,19 @@ class Settings(BaseSettings):
     cost_llm_fast_in_per_mtok: float = 1.0
     cost_llm_fast_out_per_mtok: float = 5.0
     cost_tts_per_mchar: float = 15.0      # USD / milyon karakter, yalnızca TTS_PROVIDER=azure iken (edge ücretsiz sayılır)
+    # ---- Öğrenme rotası (Faz 17) ----
+    roadmap_enabled: bool = False         # kapalıyken /api/roadmaps vb. 404 döner (acil kapatma düğmesi)
+    daily_roadmap_limit: int = 3          # kullanıcı başına günlük konu çıkarma (yapay zekâ) sayısı
+    default_timezone: str = "Europe/Istanbul"
+    site_url: str = "https://yzders.com"  # e-posta bağlantıları için
+    research_salt: str = ""               # araştırma dışa aktarımında takma ad tuzu (openssl rand -hex 32)
+    research_consent_version: str = "2026-12-v1"
+    reminders_enabled: bool = False       # hatırlatma işçisi (jobs/runner.py); kapalıyken e-posta gitmez
+    reminder_dry_run: bool = True         # true: e-posta göndermeden reminder_log'a 'dry_run' yazar
+    reminder_daily_cap: int = 150         # günlük toplam hatırlatma (SMTP planının sınırının altında tutun)
+    reminder_max_per_run: int = 50
+    reminder_send_interval_s: float = 1.0
+    reminder_tick_s: int = 900
     cost_chars_per_token: float = 3.0     # Türkçe için kaba oran (İngilizce ~4; yine de gerçek faturayla karşılaştırıp ayarlayın); gerçek faturayla karşılaştırıp ayarlayın
 
 

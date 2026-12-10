@@ -19,6 +19,13 @@ STUDY_TABLES = {
 }
 
 
+# Öğrenme rotası (Faz 17): yazılabilir tablolar ve yalnızca okunan mevcut tablolar. Başka tabloya erişilemez.
+RM_TABLES = frozenset({
+    "study_prefs", "roadmaps", "roadmap_topics", "roadmap_topic_cache", "roadmap_stages", "roadmap_tasks",
+    "card_reviews", "review_log", "assessments", "user_daily_activity", "reminder_log"})
+RM_READ_TABLES = frozenset({"flashcards", "qa_messages", "quiz_attempts", "quizzes", "summaries"})
+
+
 class DuplicateError(Exception):
     pass
 
@@ -287,6 +294,49 @@ class SupabaseStore:
         r = await self._c().post(f"/rpc/{fn}", json=args)
         self._check(r)
         return r.json()
+
+    # ---- Faz 17: öğrenme rotası için genel, beyaz listeli PostgREST yardımcıları ----
+    @staticmethod
+    def _rm_check(table: str, write: bool) -> None:
+        if table not in RM_TABLES and (write or table not in RM_READ_TABLES):
+            raise StoreError(f"Tabloya erişim yok: {table}")
+
+    async def rm_select(self, table: str, params: dict) -> list[dict]:
+        self._rm_check(table, False)
+        r = await self._c().get(f"/{table}", params={"limit": "1000", **params})
+        self._check(r)
+        return r.json()
+
+
+    async def rm_insert(self, table: str, rows: list[dict] | dict, upsert_on: str | None = None) -> list[dict]:
+        self._rm_check(table, True)
+        prefer = "return=representation" + (",resolution=merge-duplicates" if upsert_on else "")
+        r = await self._c().post(f"/{table}", json=rows, params={"on_conflict": upsert_on} if upsert_on else None,
+                                 headers={"Prefer": prefer})
+        if r.status_code == 409:
+            raise DuplicateError(table)
+        self._check(r)
+        return r.json()
+
+
+    async def rm_update(self, table: str, filters: dict, values: dict) -> list[dict]:
+        self._rm_check(table, True)
+        r = await self._c().patch(f"/{table}", params=filters, json=values, headers={"Prefer": "return=representation"})
+        self._check(r)
+        return r.json()
+
+
+    async def rm_delete(self, table: str, filters: dict) -> int:
+        self._rm_check(table, True)
+        r = await self._c().delete(f"/{table}", params=filters, headers={"Prefer": "return=representation"})
+        self._check(r)
+        return len(r.json())
+
+
+    async def rpc(self, fn: str, args: dict):
+        if fn not in ("touch_activity", "reminder_candidates", "research_export"):
+            raise StoreError(f"RPC izinli değil: {fn}")
+        return await self._rpc(fn, args)
 
     async def admin_overview(self) -> dict:
         return await self._rpc("admin_overview", {})
