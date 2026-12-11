@@ -7,7 +7,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "@/lib/i18n/client";
 import { ASAMA_AD } from "@/lib/rota/gorev";
-import { adaKarma, adaSusler, adaYerlesimi, adaZenginlik, ilerlemeRengi, karistir, yolDarbeleri, yumusakYol } from "@/lib/rota/ada";
+import { adaKarma, adaSatirTercihi, adaSusler, adaYerlesimi, adaZenginlik, ilerlemeRengi, karistir, yolDarbeleri, yumusakYol } from "@/lib/rota/ada";
 import type { AsamaOzet } from "@/lib/rota/api";
 import type { HaritaProps } from "./Harita2B";
 
@@ -177,7 +177,9 @@ function KarakterCizim({ yuruyor }: { yuruyor: boolean }) {
 export default function HaritaAdalar({ asamalar, karakter, secili, onSec }: HaritaProps) {
   const t = useT();
   const n = asamalar.length;
-  const { noktalar, genislik, yukseklik } = useMemo(() => adaYerlesimi(n), [n]);
+  // Kutu genişliğine göre satır başına ada sayısı: harita her zaman kutuya SIĞAR (yatay kaydırma yok), aşama çoksa sayfa uzar.
+  const [satirTercihi, setSatirTercihi] = useState(4);
+  const { noktalar, genislik, yukseklik } = useMemo(() => adaYerlesimi(n, satirTercihi), [n, satirTercihi]);
   const kIdx = Math.min(Math.max(Math.floor(karakter), 0), n + 1);          // 0 = başlangıç, N+1 = bitiş
   const bitti = n > 0 ? asamalar.every((a) => a.status === "done") : false;
 
@@ -198,10 +200,11 @@ export default function HaritaAdalar({ asamalar, karakter, secili, onSec }: Hari
     });
   }, [n, genislik, yukseklik]);
 
-  // Karakter aşama değiştirince küçük bir zıplama; haritayı karaktere kaydır
+  // Karakter aşama değiştirince küçük bir zıplama
   const kapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [yuruyor, setYuruyor] = useState(false);
+  const [tam, setTam] = useState(false);
   const onceki = useRef(kIdx);
   useEffect(() => {
     if (onceki.current === kIdx) return;
@@ -211,18 +214,47 @@ export default function HaritaAdalar({ asamalar, karakter, secili, onSec }: Hari
     return () => clearTimeout(id);
   }, [kIdx]);
   useEffect(() => {
+    const kap = kapRef.current;
+    if (!kap) return;
+    const ol = () => setSatirTercihi(adaSatirTercihi(kap.clientWidth));
+    ol();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(ol);
+    ro.observe(kap);
+    return () => ro.disconnect();
+  }, []);
+
+  // Tam ekran: önce tarayıcının gerçek tam ekranı, olmazsa (ör. iPhone) sayfayı kaplayan kaplama; Esc ile çıkılır
+  useEffect(() => {
+    const ol = () => { if (!document.fullscreenElement) setTam((t) => (kapRef.current?.dataset.sahte === "1" ? t : false)); };
+    document.addEventListener("fullscreenchange", ol);
+    return () => document.removeEventListener("fullscreenchange", ol);
+  }, []);
+  useEffect(() => {
+    if (!tam) return;
+    const tus = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.fullscreenElement) { delete kapRef.current?.dataset.sahte; setTam(false); } };
+    window.addEventListener("keydown", tus);
+    // Tam ekranda kutunun kendi kaydırması var (çubuk gizli); açılınca karakterin olduğu adaya götür
     const kap = kapRef.current, svg = svgRef.current, q = noktalar[kIdx];
-    if (!kap || !svg || !q || !svg.clientWidth) return;
-    const oran = svg.clientWidth / genislik;
-    const azalt = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    kap.scrollTo?.({ top: Math.max(0, q.y * oran - kap.clientHeight / 2), left: Math.max(0, q.x * oran - kap.clientWidth / 2), behavior: azalt ? "auto" : "smooth" });
-  }, [kIdx, noktalar, genislik]);
+    if (kap && svg && q && svg.clientWidth) kap.scrollTo?.({ top: Math.max(0, q.y * (svg.clientWidth / genislik) - kap.clientHeight / 2) });
+    return () => window.removeEventListener("keydown", tus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tam]);
+  function tamDegistir() {
+    const kap = kapRef.current;
+    if (!kap) return;
+    if (document.fullscreenElement) { void document.exitFullscreen(); return; }
+    if (tam) { delete kap.dataset.sahte; setTam(false); return; }
+    if (kap.requestFullscreen) kap.requestFullscreen().then(() => setTam(true), () => { kap.dataset.sahte = "1"; setTam(true); });
+    else { kap.dataset.sahte = "1"; setTam(true); }
+  }
 
   const k = noktalar[kIdx];
   const sonNokta = noktalar[n + 1];
   return (
-    <div className="rota-oyun" ref={kapRef} aria-hidden="true">
-      <svg ref={svgRef} className="rota-oyun-svg" viewBox={`0 0 ${genislik} ${yukseklik}`} focusable="false">
+    <div className={`rota-oyun${tam ? " tam" : ""}`} ref={kapRef}>
+      <div className="ada-arac"><button type="button" className="ada-tam" aria-pressed={tam} onClick={tamDegistir}>{tam ? t("Tam ekrandan çık") : t("Tam ekran")}</button></div>
+      <svg ref={svgRef} className="rota-oyun-svg" viewBox={`0 0 ${genislik} ${yukseklik}`} focusable="false" aria-hidden="true">
         <Tanimlar />
 
         <g fill="#cfefff">
@@ -358,7 +390,7 @@ export default function HaritaAdalar({ asamalar, karakter, secili, onSec }: Hari
                 </g>
               )}
               {bas && <Etiket x={-20} y={-122} renk="#7ee7ff" yazi={t("Başlangıç")} />}
-              {son && <Etiket x={0} y={-236} renk={RENK.altin} yazi={t("Bitiş")} />}
+              {son && <Etiket x={0} y={198} renk={RENK.altin} yazi={t("Bitiş")} />}
             </g>
           );
         })}

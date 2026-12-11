@@ -745,6 +745,8 @@ export const EN: Record<string, string> = {
   "Başla": "Start",
   "Basit görünüme geç": "Switch to simple view",
   "Macera görünümüne geç": "Switch to adventure view",
+  "Tam ekran": "Full screen",
+  "Tam ekrandan çık": "Exit full screen",
   "Başlangıç": "Start",
   "Bitiş": "Finish",
   "Cevaplar gönderilemedi.": "Your answers could not be submitted.",
