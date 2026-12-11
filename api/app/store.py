@@ -19,11 +19,14 @@ STUDY_TABLES = {
 }
 
 
-# Öğrenme rotası (Faz 17): yazılabilir tablolar ve yalnızca okunan mevcut tablolar. Başka tabloya erişilemez.
-RM_TABLES = frozenset({
-    "study_prefs", "roadmaps", "roadmap_topics", "roadmap_topic_cache", "roadmap_stages", "roadmap_tasks",
-    "card_reviews", "review_log", "assessments", "user_daily_activity", "reminder_log"})
-RM_READ_TABLES = frozenset({"flashcards", "qa_messages", "quiz_attempts", "quizzes", "summaries"})
+# Faz 17 (öğrenme rotası) tabloları: yalnızca bu tablolara erişilir; her sorgu user_id ile sınırlanır.
+RM_TABLES = {"study_prefs", "roadmaps", "roadmap_topics", "roadmap_stages", "roadmap_tasks", "card_reviews",
+             "review_log", "assessments", "user_daily_activity", "reminder_log"}
+
+
+def _rm(table: str) -> None:
+    if table not in RM_TABLES:
+        raise KeyError(table)
 
 
 class DuplicateError(Exception):
@@ -295,49 +298,6 @@ class SupabaseStore:
         self._check(r)
         return r.json()
 
-    # ---- Faz 17: öğrenme rotası için genel, beyaz listeli PostgREST yardımcıları ----
-    @staticmethod
-    def _rm_check(table: str, write: bool) -> None:
-        if table not in RM_TABLES and (write or table not in RM_READ_TABLES):
-            raise StoreError(f"Tabloya erişim yok: {table}")
-
-    async def rm_select(self, table: str, params: dict) -> list[dict]:
-        self._rm_check(table, False)
-        r = await self._c().get(f"/{table}", params={"limit": "1000", **params})
-        self._check(r)
-        return r.json()
-
-
-    async def rm_insert(self, table: str, rows: list[dict] | dict, upsert_on: str | None = None) -> list[dict]:
-        self._rm_check(table, True)
-        prefer = "return=representation" + (",resolution=merge-duplicates" if upsert_on else "")
-        r = await self._c().post(f"/{table}", json=rows, params={"on_conflict": upsert_on} if upsert_on else None,
-                                 headers={"Prefer": prefer})
-        if r.status_code == 409:
-            raise DuplicateError(table)
-        self._check(r)
-        return r.json()
-
-
-    async def rm_update(self, table: str, filters: dict, values: dict) -> list[dict]:
-        self._rm_check(table, True)
-        r = await self._c().patch(f"/{table}", params=filters, json=values, headers={"Prefer": "return=representation"})
-        self._check(r)
-        return r.json()
-
-
-    async def rm_delete(self, table: str, filters: dict) -> int:
-        self._rm_check(table, True)
-        r = await self._c().delete(f"/{table}", params=filters, headers={"Prefer": "return=representation"})
-        self._check(r)
-        return len(r.json())
-
-
-    async def rpc(self, fn: str, args: dict):
-        if fn not in ("touch_activity", "reminder_candidates", "research_export"):
-            raise StoreError(f"RPC izinli değil: {fn}")
-        return await self._rpc(fn, args)
-
     async def admin_overview(self) -> dict:
         return await self._rpc("admin_overview", {})
 
@@ -409,6 +369,137 @@ class SupabaseStore:
         for table in ("login_2fa_challenges", "login_2fa_sessions"):
             r = await self._c().delete(f"/{table}", params={"expires_at": f"lt.{now}"})
             self._check(r)
+
+
+    # ---- Öğrenme rotası (migrations/0012_ogrenme_rotasi.sql). Süzgeçler PostgREST biçimindedir: {"status": "eq.todo"} ----
+    async def rm_select(self, table: str, user_id: str, filters: dict | None = None, select: str = "*",
+                        order: str | None = None, limit: int | None = None) -> list[dict]:
+        _rm(table)
+        params = {"select": select, **(filters or {}), "user_id": f"eq.{user_id}"}
+        if order:
+            params["order"] = order
+        if limit:
+            params["limit"] = str(limit)
+        r = await self._c().get(f"/{table}", params=params)
+        self._check(r)
+        return r.json()
+
+    async def rm_count(self, table: str, user_id: str, filters: dict | None = None) -> int:
+        _rm(table)
+        r = await self._c().get(f"/{table}", params={"select": "user_id", **(filters or {}), "user_id": f"eq.{user_id}",
+                                                     "limit": "1"}, headers={"Prefer": "count=exact"})
+        self._check(r)
+        total = r.headers.get("content-range", "*/0").split("/")[-1]
+        return int(total) if total.isdigit() else 0
+
+    async def rm_insert(self, table: str, rows: list[dict], on_conflict: str | None = None,
+                        ignore_duplicates: bool = False) -> list[dict]:
+        """Satırlar kendi user_id'sini taşır (çağıran doğrular). on_conflict verilirse upsert yapılır."""
+        _rm(table)
+        if not rows:
+            return []
+        prefer = "return=representation"
+        params = {}
+        if on_conflict:
+            params["on_conflict"] = on_conflict
+            prefer += ",resolution=" + ("ignore-duplicates" if ignore_duplicates else "merge-duplicates")
+        r = await self._c().post(f"/{table}", params=params, json=rows, headers={"Prefer": prefer})
+        self._check(r)
+        return r.json()
+
+    async def rm_update(self, table: str, user_id: str, filters: dict, values: dict) -> list[dict]:
+        _rm(table)
+        r = await self._c().patch(f"/{table}", params={**filters, "user_id": f"eq.{user_id}"}, json=values,
+                                  headers={"Prefer": "return=representation"})
+        self._check(r)
+        return r.json()
+
+    async def rm_delete(self, table: str, user_id: str, filters: dict) -> int:
+        _rm(table)
+        r = await self._c().delete(f"/{table}", params={**filters, "user_id": f"eq.{user_id}"},
+                                   headers={"Prefer": "return=representation"})
+        self._check(r)
+        return len(r.json())
+
+    async def due_cards(self, user_id: str, roadmap_id: str, now: datetime, limit: int = 50) -> list[dict]:
+        """Zamanı gelen kartlar (ön/arka yüz ile). Dönen satır: card_id, topic_position, due_at, front, back, ..."""
+        r = await self._c().get("/card_reviews", params={
+            "select": "card_id,topic_position,ease,interval_days,repetitions,lapses,due_at,flashcards(front,back,document_id)",
+            "user_id": f"eq.{user_id}", "roadmap_id": f"eq.{roadmap_id}", "due_at": f"lte.{now.isoformat()}",
+            "order": "due_at.asc", "limit": str(limit)})
+        self._check(r)
+        out = []
+        for row in r.json():
+            fc = row.pop("flashcards", None) or {}
+            out.append({**row, "front": fc.get("front"), "back": fc.get("back")})
+        return out
+
+    async def doc_attempts_since(self, user_id: str, doc_id: str, since: datetime) -> list[dict]:
+        """Belgenin testlerindeki deneme kayıtları (rota görevi doğrulaması için)."""
+        r = await self._c().get("/quiz_attempts", params={
+            "select": "id,quiz_id,answers,score,total,created_at,quizzes!inner(document_id)", "user_id": f"eq.{user_id}",
+            "quizzes.document_id": f"eq.{doc_id}", "created_at": f"gte.{since.isoformat()}",
+            "order": "created_at.desc", "limit": "50"})
+        self._check(r)
+        return [{k: v for k, v in row.items() if k != "quizzes"} for row in r.json()]
+
+    async def touch_activity(self, user_id: str, local_date: str, minutes: int = 0) -> None:
+        await self._rpc("touch_activity", {"p_user": user_id, "p_date": local_date, "p_minutes": minutes})
+
+    async def reminder_candidates(self, limit: int = 50) -> list[dict]:
+        rows = await self._rpc("reminder_candidates", {})
+        return rows[:limit]
+
+    async def claim_reminder(self, user_id: str, roadmap_id: str, kind: str, local_date: str) -> bool:
+        """Önce kayıt, sonra gönderim: unique(user_id, local_date) ile aynı gün ikinci e-posta engellenir."""
+        r = await self._c().post("/reminder_log", json={"user_id": user_id, "roadmap_id": roadmap_id, "kind": kind,
+                                                        "local_date": local_date, "status": "pending"})
+        if r.status_code == 409:
+            return False
+        self._check(r)
+        return True
+
+    async def finish_reminder(self, user_id: str, local_date: str, status: str, error: str | None = None) -> None:
+        values = {"status": status, "error": error}
+        if status == "sent":
+            values["sent_at"] = datetime.now(timezone.utc).isoformat()
+        r = await self._c().patch("/reminder_log", params={"user_id": f"eq.{user_id}", "local_date": f"eq.{local_date}"},
+                                  json=values)
+        self._check(r)
+
+    async def count_reminders_sent_today(self) -> int:
+        since = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        r = await self._c().get("/reminder_log", params={"select": "id", "status": "eq.sent",
+                                                         "created_at": f"gte.{since.isoformat()}", "limit": "1"},
+                                headers={"Prefer": "count=exact"})
+        self._check(r)
+        total = r.headers.get("content-range", "*/0").split("/")[-1]
+        return int(total) if total.isdigit() else 0
+
+    async def unsubscribe_by_token(self, token: str) -> bool:
+        """Girişsiz tek tıkla kapatma: yalnızca reminder_mode='off' yapar. Geçersiz token → False."""
+        r = await self._c().patch("/study_prefs", params={"unsubscribe_token": f"eq.{token}"},
+                                  json={"reminder_mode": "off", "updated_at": datetime.now(timezone.utc).isoformat()},
+                                  headers={"Prefer": "return=representation"})
+        self._check(r)
+        return len(r.json()) > 0
+
+    async def list_active_roadmaps(self, limit: int = 2000) -> list[dict]:
+        """Yalnızca işçi (jobs/runner.py) kullanır: tüm kullanıcıların etkin rotaları."""
+        r = await self._c().get("/roadmaps", params={"select": "*", "status": "eq.active", "limit": str(limit)})
+        self._check(r)
+        return r.json()
+
+    async def prefs_for_users(self, user_ids: list[str]) -> list[dict]:
+        if not user_ids:
+            return []
+        r = await self._c().get("/study_prefs", params={"select": "user_id,timezone,lang",
+                                                        "user_id": "in.(" + ",".join(user_ids) + ")"})
+        self._check(r)
+        return r.json()
+
+    async def research_export(self, salt: str) -> list[dict]:
+        return await self._rpc("research_export", {"p_salt": salt})
 
 
 _store: SupabaseStore | None = None

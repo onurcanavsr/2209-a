@@ -1,49 +1,55 @@
-"""Öğrenme kazanımı ve uyum metrikleri (saf). TÜBİTAK raporundaki tanımlarla birebir aynıdır."""
-from __future__ import annotations
+"""Ölçüm yardımcıları (saf): puan yüzdesi, normalize kazanım (Hake g), kalıcılık, uyum, konu bazlı puan ve ustalık."""
+from collections import defaultdict
 
 
-def pct(score: int | None, total: int | None) -> float | None:
+def pct(score: int | float | None, total: int | float | None) -> float | None:
     if score is None or not total:
         return None
     return round(100.0 * score / total, 1)
 
 
-def raw_gain(pre: float | None, post: float | None) -> float | None:
-    return None if pre is None or post is None else round(post - pre, 1)
-
-
-def normalized_gain(pre: float | None, post: float | None) -> float | None:
-    """Hake normalize kazanımı: (son - ön) / (100 - ön). Ön test %100 ise tanımsız (None)."""
-    if pre is None or post is None or pre >= 100:
+def hake_g(pre_pct: float | None, post_pct: float | None) -> float | None:
+    """Normalize kazanım: (son - ön) / (100 - ön). Ön test %100 ise tanımsızdır."""
+    if pre_pct is None or post_pct is None or pre_pct >= 100:
         return None
-    return round((post - pre) / (100 - pre), 3)
+    return round((post_pct - pre_pct) / (100.0 - pre_pct), 3)
 
 
-def retention_ratio(post: float | None, delayed: float | None) -> float | None:
-    """Kalıcılık oranı: kalıcılık testi / son test."""
-    if post is None or delayed is None or post <= 0:
+def retention_ratio(ret_pct: float | None, post_pct: float | None) -> float | None:
+    """Kalıcılık oranı = kalıcılık testi / son test (her ikisi yüzde)."""
+    if ret_pct is None or not post_pct:
         return None
-    return round(delayed / post, 3)
+    return round(ret_pct / post_pct, 3)
 
 
-def adherence(done_required: int, due_required: int) -> float | None:
-    """Plana uyum: tamamlanan zorunlu görev / vadesi gelmiş zorunlu görev."""
-    return None if due_required <= 0 else round(done_required / due_required, 3)
+def adherence(done_required: int, total_required: int) -> float | None:
+    """Plana uyum: tamamlanan zorunlu görev / planlanan zorunlu görev."""
+    if not total_required:
+        return None
+    return round(done_required / total_required, 3)
 
 
-def topic_scores(questions: list[dict], answers: list[int | None]) -> dict[str, dict[str, int]]:
-    """{konu_no: {correct, total}}; konu etiketi olmayan sorular sayılmaz."""
-    out: dict[str, dict[str, int]] = {}
+def topic_scores(questions: list[dict], answers: list[int | None]) -> dict[str, dict]:
+    """{'3': {'correct': 2, 'total': 3}} – yalnızca konu etiketi (topic) olan sorular sayılır."""
+    acc: dict[int, list[int]] = defaultdict(lambda: [0, 0])
     for q, a in zip(questions, answers):
         k = q.get("topic")
-        if not isinstance(k, int):
+        if not isinstance(k, int) or isinstance(k, bool):
             continue
-        d = out.setdefault(str(k), {"correct": 0, "total": 0})
-        d["total"] += 1
-        d["correct"] += 1 if a == q.get("answer") else 0
-    return out
+        acc[k][1] += 1
+        acc[k][0] += int(a is not None and a == q.get("answer"))
+    return {str(k): {"correct": c, "total": t} for k, (c, t) in sorted(acc.items())}
 
 
-def smoothed_mastery(correct: int, total: int) -> float:
-    """Az sorulu konularda uçlara kaçmamak için Laplace düzeltmeli ustalık (0-1)."""
+def mastery_from(correct: int, total: int, prior: float = 0.5) -> float:
+    """Küçük örneklemde aşırı uca gitmeyen ustalık (0-1): (doğru + 0,5) / (toplam + 1). Soru yoksa önceki değer."""
+    if total <= 0:
+        return round(prior, 3)
     return round((correct + 0.5) / (total + 1), 3)
+
+
+def mastery_after(prior: float, correct: int, total: int, weight: float = 0.5) -> float:
+    """Sonraki ölçümde ustalığı eski değerle harmanlar (weight: yeni ölçümün payı)."""
+    if total <= 0:
+        return round(prior, 3)
+    return round((1 - weight) * prior + weight * mastery_from(correct, total), 3)

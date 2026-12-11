@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, hataMesaji } from "@/lib/api";
+import { rotaIlerleme } from "@/lib/rota/api";
 import { useT } from "@/lib/i18n/client";
 
-type Kart = { id: string; front: string; back: string; source: "manual" | "ai" | "quiz"; created_at: string };
+type Kart = { id: string; front: string; back: string; source: "manual" | "ai"; created_at: string };
 
 function karistir(n: number): number[] {
   const a = Array.from({ length: n }, (_, i) => i);
@@ -60,7 +61,7 @@ export default function Kartlar({ docId }: { docId: string }) {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ front: on.trim(), back: arka.trim() }),
       });
       if (!r.ok) setHata(await hataMesaji(r, t("Kart eklenemedi.")));
-      else { const k: Kart = await r.json(); setKartlar((l) => [...(l ?? []), k]); setOn(""); setArka(""); setDurum(t("Kart eklendi.")); }
+      else { const k: Kart = await r.json(); setKartlar((l) => [...(l ?? []), k]); setOn(""); setArka(""); setDurum(t("Kart eklendi.")); rotaIlerleme(); }
     } catch { setHata(t("Sunucuya ulaşılamadı.")); }
     setEkliyor(false);
   }
@@ -73,7 +74,7 @@ export default function Kartlar({ docId }: { docId: string }) {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ count: adet }),
       });
       if (!r.ok) { setDurum(""); setHata(await hataMesaji(r, t("Kartlar hazırlanamadı."))); }
-      else { const yeni: Kart[] = await r.json(); setKartlar((l) => [...(l ?? []), ...yeni]); setDurum(t("{n} kart eklendi.", { n: yeni.length })); }
+      else { const yeni: Kart[] = await r.json(); setKartlar((l) => [...(l ?? []), ...yeni]); setDurum(t("{n} kart eklendi.", { n: yeni.length })); rotaIlerleme(); }
     } catch { setDurum(""); setHata(t("Sunucuya ulaşılamadı.")); }
     setUretiyor(false);
   }

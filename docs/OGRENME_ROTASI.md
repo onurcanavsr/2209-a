@@ -1,39 +1,42 @@
-# Öğrenme Rotası (Faz 17)
+# Faz 17: Kişiselleştirilmiş Öğrenme Rotası
 
-Kullanıcının seçtiği süre, günlük tempo, hedef, konu ve araç tercihlerine göre ön testten başlayan dinamik bir çalışma planı
-üretir; planı mevcut araçlara (özet, belgeye soru sor, kartlar, test, sesli okuma) bağlar; kartları aralıklı tekrarla (SM-2)
-yeniden sunar; ön test / son test / 7-30 gün kalıcılık testiyle öğrenme kazanımını ölçer; aksayan günlerde e-posta ile destek verir.
+Öğrenci kendi süresini ve hedefini seçer; sistem ön teste göre deterministik bir plan kurar, aksarsa yeniden dengeler,
+kartları aralıklı tekrarla (SM-2) zamanlar ve öğrenme kazanımını ön test / son test / 7–30 gün kalıcılık testiyle ölçer.
 
-## Dosyalar
-- `supabase/migrations/0012_ogrenme_rotasi.sql` - tablolar, RLS, `touch_activity`, `reminder_candidates`, `research_export`
-- `api/app/roadmap/` - `planner.py` (saf plan), `srs.py` (SM-2), `metrics.py`, `topics.py`, `service.py`, `emails.py`, `reminders.py`
-- `api/app/routers/roadmap.py` - uç noktalar; `api/app/activity.py` - günlük etkinlik izleme; `api/app/jobs/runner.py` - işçi
-- `web/app/rota/**` - sihirbaz, harita (SVG + three.js), Bugün paneli, ölçüm, tekrar, rapor; `web/app/components/RotaGorevSeridi.tsx`
-- Testler: `api/tests/test_roadmap_*.py`, `web/lib/rota/yol.test.ts`
+## Kurulum sırası (güvenli yayın)
+1. `supabase/migrations/0012_ogrenme_rotasi.sql` dosyasını Supabase SQL Editor'de çalıştırın (yalnızca ekleme yapar; API yayınından ÖNCE).
+2. Sunucuda `~/app/.env` dosyasına ekleyin: `ROADMAP_ENABLED=true`, `REMINDERS_ENABLED=false`, `REMINDER_DRY_RUN=true`, `RESEARCH_SALT=$(openssl rand -hex 32)`.
+3. `docker compose -f docker-compose.prod.yml up -d --build` (web yeniden derlenir; `worker` konteyneri de kalkar).
+4. 2–3 gün `reminder_log` tablosundaki `dry_run` kayıtlarını inceleyin (kime, hangi gün, hangi türde gönderilecekti?).
+5. Makulse `REMINDER_DRY_RUN=false` + `REMINDERS_ENABLED=true`, `docker compose -f docker-compose.prod.yml up -d worker`. İlk hafta `REMINDER_DAILY_CAP=30`.
 
-## Yayın sırası
-1. Supabase SQL Editor'de `0012_ogrenme_rotasi.sql` (yalnızca ekleme yapar; tekrar çalıştırılabilir).
-2. Sunucudaki `.env`'ye `.env.example`'daki "Öğrenme rotası" değişkenlerini ekleyin (`ROADMAP_ENABLED=true`, `REMINDERS_ENABLED=false`,
-   `REMINDER_DRY_RUN=true`, `RESEARCH_SALT=$(openssl rand -hex 32)`). `.env` rsync ile gönderilmez, elle düzenlenir.
-3. PR'ı birleştirin (CI testleri çalıştırır, `up -d --build` yeni `worker` servisini de kaldırır).
-4. Kendi hesabınızla rota oluşturun. 2-3 gün `reminder_log`'da `dry_run` kayıtlarını inceleyin.
-5. `REMINDER_DRY_RUN=false`, `REMINDERS_ENABLED=true` → `docker compose -f docker-compose.prod.yml up -d worker`.
+## Acil kapatma
+- E-postaları durdur: `REMINDERS_ENABLED=false` (worker'ı yeniden başlat).
+- Tüm özellik: `ROADMAP_ENABLED=false` (rota uç noktaları 404 döner; yeni tablolar zararsız kalır).
 
-Acil kapatma: `REMINDERS_ENABLED=false` (e-postalar durur) ya da `ROADMAP_ENABLED=false` (uç noktalar 404; menü bağlantısı için
-web yeniden derlenir). Yeni tablolar kalır, zararsızdır.
+## Mimari
+| Parça | Dosya |
+|---|---|
+| Planlayıcı (saf), SM-2 (saf), metrikler (saf) | `api/app/roadmap/planner.py`, `srs.py`, `metrics.py` |
+| Konu çıkarma, görev kanıtı, e-posta şablonu, hatırlatma | `roadmap/topics.py`, `verify.py`, `emails.py`, `reminders.py` |
+| Veritabanı iş mantığı (plan kaydı, yeniden planlama, dengeleme) | `roadmap/service.py` |
+| Uç noktalar | `routers/roadmap.py`, `routers/reviews.py`, `routers/admin.py` (araştırma) |
+| Günlük etkinlik ara katmanı | `app/activity.py` |
+| Worker | `app/jobs/runner.py` |
+| Web | `web/app/rota/*`, `web/app/components/RotaGorevSeridi.tsx`, `web/lib/rota/*` |
 
-## Tasarım kararları
-- **Plan deterministiktir** (yapay zekâ yok); yapay zekâ yalnızca konu çıkarmada ve test üretiminde kullanılır. Aynı girdi aynı planı verir.
-- **Ölçüm verisi istemciden yazılamaz:** tüm yazmalar API (service role) üzerindendir; RLS yalnızca sahibine okuma verir.
-- **Görev tamamlanması sunucuda doğrulanır** (gerçek kayıtlar sayılır). Doğrulanamayan görevler (sesli okuma, metin okuma) kullanıcı beyanıdır
-  ve en az 1 dakika şartı vardır; raporda ayrı raporlanmalıdır. Özet görevi belge düzeyindedir: özet var + görev açıldıktan 45 sn sonra.
-- **Tekrar gönderim imkânsızdır:** `reminder_log` üzerinde `unique(user_id, local_date)`; kayıt göndermeden ÖNCE yazılır.
-- **Araştırma verisi:** yalnızca açık rıza (`study_prefs.research_consent`) verenler, takma adla (`md5(user_id || RESEARCH_SALT)`).
-  `GET /api/admin/research/summary` ve `/export.csv` (yönetici).
+## Tasarım kararları ve plandan farklar
+- **Ölçüm testleri `assessments` tablosunda tutulur** (sorular + cevaplar); mevcut `quizzes` listesini kirletmez ve 15 soru / 20 test sınırlarına takılmaz. Puanlama sunucuda; sorular istemciye cevapsız gider.
+- **Görev tamamlama sunucu kanıtıyla**: özet/soru/kart/test/tekrar sunucudaki kayıtlardan sayılır; dinleme/okuma "Tamamladım" + en az süre ile.
+- **Konu önbelleği** bellek içidir (6 saat); asıl kalıcılık, sihirbazın gönderdiği konu listesinin `roadmap_topics`'e yazılmasıdır.
+- **Ön testi atlayan rota**: tüm konular 0,5 ustalıkla planlanır, rapora ön test olmadan girer.
+- Yeniden planlamada zaten öğrenilmiş (öğrenme görevi tamamlanmış) konular yalnızca tekrar ağırlığıyla planlanır.
+- Yerinde yetmeyen süre: en düşük öncelikli konular `deferred_topics` olur; kapasite asla %10'dan fazla aşılmaz.
+- Hatırlatma e-postalarında RFC 8058 tek tıkla çıkış için `API_PUBLIC_URL` gerekir (compose'ta tanımlı).
 
-## Bilinen sınırlar
-- Ön/son test soru sayısı en çok 15'tir (mevcut test servisinin sınırı).
-- Özet görevinin kanıtı belge düzeyindedir (özetler konuya özgü değil).
-- Sesli komutlara ("rotam", "bugünkü görev") henüz eklenmedi; çevrimdışı mod ve kavram haritası görünümü sonraki faz.
-- Görev şeridi ilerlemeyi 20 sn'de bir ve "Kontrol et" ile yoklar; `rota:ilerleme` tarayıcı olayını dinler (mevcut bileşenler henüz yayınlamıyor).
-- Hatırlatma saati kullanıcı saat dilimine göre saatlik hassasiyettedir (işçi 15 dk'da bir çalışır).
+## Bu sürümde YOK (sonraki fazlar)
+- 3B harita ve karakter (`three` / `@react-three/fiber`): 2B SVG harita ve erişilebilir aşama listesi var. `lib/rota/yol.ts` 3B için de kullanılabilir.
+- Sesli komutlar ("rotam", "bugünkü görev"), kaynak sayfa bağlantıları, kavram haritası görünümü, çevrimdışı destek.
+
+## Testler
+`cd api && pytest -q` (planlayıcı, SM-2, rota API'si, hatırlatma, etkinlik, quiz etiketi) · `cd web && npm test`.

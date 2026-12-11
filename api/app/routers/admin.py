@@ -2,8 +2,11 @@
 
 Güvenlik: her uç nokta require_admin (JWT rolü) VE canlı profil doğrulaması ister; böylece yetkisi alınan yönetici
 jetonu bitene kadar işlem yapamaz. Yönetici kendi hesabına ve diğer yöneticilere zarar verecek işlem yapamaz."""
+import csv
+import io
 import logging
 import uuid
+from statistics import mean, median
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -223,3 +226,49 @@ async def limits(admin: CurrentUser = Depends(admin_user)):
 @router.get("/audit")
 async def audit(limit: int = Query(50, ge=1, le=200), admin: CurrentUser = Depends(admin_user), store=Depends(get_store)):
     return await store.list_audit(limit)
+
+
+# ---------------- Faz 17: araştırma özeti (yalnızca onay verenler, takma adlı) ----------------
+RESEARCH_COLS = ["pid", "roadmap_id", "days", "daily_minutes", "target", "pre_pct", "post_pct", "gain", "hake_g", "ret7_pct",
+                 "ret30_pct", "tasks_done", "tasks_total", "adherence", "reviews", "active_days"]
+
+
+async def _research_rows(store) -> list[dict]:
+    from ..roadmap import metrics
+    salt = get_settings().research_salt
+    if not salt:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Araştırma dışa aktarımı için RESEARCH_SALT ayarlanmalı")
+    out = []
+    for r in await store.research_export(salt):
+        pre = float(r["pre_pct"]) if r.get("pre_pct") is not None else None
+        post = float(r["post_pct"]) if r.get("post_pct") is not None else None
+        out.append({**r, "gain": None if pre is None or post is None else round(post - pre, 1),
+                    "hake_g": metrics.hake_g(pre, post), "adherence": metrics.adherence(r["tasks_done"], r["tasks_total"])})
+    return out
+
+
+def _avg(vals):
+    v = [float(x) for x in vals if x is not None]
+    return {"n": len(v), "mean": round(mean(v), 2) if v else None, "median": round(median(v), 2) if v else None}
+
+
+@router.get("/research/summary")
+async def research_summary(admin: CurrentUser = Depends(admin_user), store=Depends(get_store)):
+    rows = await _research_rows(store)
+    return {"participants": len(rows), "pre": _avg(r["pre_pct"] for r in rows), "post": _avg(r["post_pct"] for r in rows),
+            "gain": _avg(r["gain"] for r in rows), "hake_g": _avg(r["hake_g"] for r in rows),
+            "ret7": _avg(r["ret7_pct"] for r in rows), "ret30": _avg(r["ret30_pct"] for r in rows),
+            "adherence": _avg(r["adherence"] for r in rows)}
+
+
+@router.get("/research/export.csv")
+async def research_export_csv(admin: CurrentUser = Depends(admin_user), store=Depends(get_store)):
+    rows = await _research_rows(store)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(RESEARCH_COLS)
+    for r in rows:
+        w.writerow(["" if r.get(c) is None else r[c] for c in RESEARCH_COLS])
+    await _audit(store, admin, "research_export", None, {"rows": len(rows)})
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="arastirma.csv"'})

@@ -7,7 +7,7 @@ import SesDugmesi from "./SesDugmesi";
 import Tur from "./Tur";
 import { BelgeBaglamSaglayici, useBelgeBilgi } from "./BelgeBaglam";
 import { BOLUMLER, YONETIM, Ikon, belgeIdYoldan } from "@/lib/bolumler";
-import { ROTA_ACIK } from "@/lib/rota/bayrak";
+import { ROTA_ACIK } from "@/lib/rota/api";
 import { SITE_ADI } from "@/lib/site";
 import { useLang, useT } from "@/lib/i18n/client";
 import { LOCALE } from "@/lib/i18n/core";

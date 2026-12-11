@@ -21,7 +21,10 @@ OUT_CARDS_TOKENS = 1_500
 OUT_INTERPRET_TOKENS = 80       # serbest cümle yorumlama: kısa JSON yanıtı
 IN_INTERPRET_CHARS = 2_500      # komut listesi + cümle
 
-KNOWN_ACTIONS = ("summarize", "ask", "quiz", "cards", "tts", "stt", "stt_wake", "interpret", "upload")
+OUT_TOPICS_TOKENS = 900         # rota konu çıkarma (hızlı model)
+TOPICS_SOURCE_MAX = 30_000
+
+KNOWN_ACTIONS = ("summarize", "ask", "quiz", "cards", "tts", "stt", "stt_wake", "interpret", "upload", "roadmap_topics")
 
 
 def _tokens(chars: float, s: Any) -> float:
@@ -48,6 +51,8 @@ def estimate_cost(action: str, units: int, s: Any) -> float:
         return _usd(_tokens(min(units, QUIZ_SOURCE_MAX) + PROMPT_OVERHEAD_CHARS, s), OUT_QUIZ_TOKENS, *main)
     if action == "cards":   # kart üretimi test üretimiyle aynı kaynak sınırını kullanır
         return _usd(_tokens(min(units, QUIZ_SOURCE_MAX) + PROMPT_OVERHEAD_CHARS, s), OUT_CARDS_TOKENS, *main)
+    if action == "roadmap_topics":   # birim = modele giden kaynak karakteri; hızlı model
+        return _usd(_tokens(min(units, TOPICS_SOURCE_MAX) + PROMPT_OVERHEAD_CHARS, s), OUT_TOPICS_TOKENS, *fast)
     if action == "ask":
         return _usd(_tokens(units + PROMPT_OVERHEAD_CHARS, s), OUT_ASK_TOKENS, *main)
     if action == "tts":

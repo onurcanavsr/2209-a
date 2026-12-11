@@ -1,399 +1,412 @@
-"""Öğrenme rotası planlayıcısı (SAF: veritabanı, ağ ve yapay zekâ çağrısı yapmaz; aynı girdi → aynı plan).
+"""Öğrenme rotası planlayıcısı: SAF fonksiyonlar (veritabanı, ağ ve yapay zekâ çağrısı yok; aynı girdi → aynı plan).
 
-Girdi: kullanıcının seçtiği değişkenler (başlangıç/sınav tarihi, çalışma günleri, günlük dakika, hedef puan, seviye,
-araç tercihleri, kalıcılık ölçüm günleri) + konular (ağırlık, ön testten ustalık, odak işareti).
-Çıktı: kullanıcının seçtiği çalışma günü sayısı kadar aşama (+ sınav sonrası kalıcılık aşamaları); her aşamada sıralı
-görevler. Aşama = bir çalışma günü = haritadaki bir ada.
+plan_roadmap(girdi) -> PlanResult   : aşamalar (çalışma günleri) ve her aşamadaki görevler
+rebalance(...)      -> RebalanceResult : kaçırılan görevleri sonraki günlerin boş kapasitesine kaydırır
 
-Kurallar (tests/test_roadmap_core.py ile güvenceye alınır):
-- Bir günün görevleri günlük kapasiteyi en çok %10 aşar (tek bir zorunlu blok kapasiteden büyükse o gün tek başına kalır).
-- Her konu en az bir öğrenme bloğu alır; konu sırası belge sırasıdır (önkoşul sırası).
-- Ön test (yapılmadıysa) ilk, son test son çalışma günündedir; kalıcılık testleri sınavdan sonraki seçilen günlerdedir.
-- Toplam ihtiyaç kapasiteyi aşarsa süreler orantılı küçültülür, kapsama oranı ve önerilen günlük dakika raporlanır.
+Kurallar (birim testlerle güvence altındadır):
+- Bir gün, günlük süreyi en çok %10 aşar (OVERSHOOT); sığmayan en düşük öncelikli konular `deferred_topics` olur.
+- Son aşamada son test vardır; |G| >= 6 ise sondan bir önceki aşama genel tekrar + deneme (mock) olur.
+- Her konu, yer varsa en az bir öğrenme bloğu alır; kapsama oranı (coverage) dürüstçe raporlanır.
+- Tekrarlar d+1, d+3, d+7, d+14 (aralıklar |G|/30 ile ölçeklenir) hedeflenir, sınav öncesine sıkıştırılır.
 """
-from __future__ import annotations
-
-import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from math import ceil
 
-TOOLS = ("summary", "qa", "cards", "review", "audio", "quiz", "read")
-LEARN_ORDER = ("read", "summary", "audio", "qa", "cards", "quiz")     # bir konunun öğrenme bloğundaki sıra
-BLOCK_MINUTES = {"read": 15, "summary": 10, "audio": 10, "qa": 10, "cards": 15, "quiz": 10}
-LEVEL_K = {"easy": 0.85, "medium": 1.0, "hard": 1.2}
+OVERSHOOT = 1.10          # bir günün kapasitesi: günlük süre × 1,10
+REVIEW_SHARE = 0.25       # öğrenme günlerinde tekrara ayrılan pay
+MIN_TASK = 5              # dakika; bundan kısa görev üretilmez
+REVIEW_MIN = 5            # konu tekrarı görevinin süresi
+MAX_DAYS = 180
+LEVEL_K = {"easy": 0.8, "medium": 1.0, "hard": 1.25}
 SUMMARY_LEVEL = {"easy": "short", "medium": "medium", "hard": "detailed"}
-REVIEW_OFFSETS = (1, 3, 7, 14, 30)
-REVIEW_MIN_PER_TOPIC = 5
-ASSESS_MIN = {"pre": 15, "post": 20, "retention": 10}
-MIN_BLOCK = 5
-MIN_TOPIC_MIN = MIN_BLOCK
-UNIT_MIN = 4
-TOOL_PRIORITY = ("summary", "cards", "qa", "quiz", "read", "audio")   # süre azsa önce bunlar tutulur
-OVERFLOW = 1.10
+FOCUS_BOOST = 1.5
+BASE_REVIEW_OFFSETS = (1, 3, 7, 14)
+
+BLOCK_ORDER = ("summary", "audio", "qa", "cards", "quiz")        # bir konu bloğunda görev sırası
+KEEP_ORDER = ("summary", "audio", "cards", "qa", "quiz")         # süre azsa hangi araçlar korunur
+TOOL_WEIGHT = {"summary": 0.30, "audio": 0.30, "qa": 0.25, "cards": 0.25, "quiz": 0.20}
+VALID_TOOLS = tuple(TOOL_WEIGHT)
 
 
 class PlanError(ValueError):
-    pass
+    """Girdi planlanamıyor (ör. seçilen günlerden hiçbiri tarih aralığına düşmüyor)."""
 
 
 @dataclass
 class Topic:
-    position: int
+    position: int                 # 1'den başlar, belge sırası (önkoşul sırası)
     title: str
-    weight: float = 0.0
-    mastery: float = 0.5
+    weight: float = 0.0           # belgedeki pay (0-1)
+    mastery: float = 0.5          # 0-1
     focus: bool = False
-    learned: bool = False          # yeniden planlamada: öğrenme blokları zaten bitmiş
+    page_from: int | None = None
+    page_to: int | None = None
 
 
 @dataclass
 class PlanInput:
     start: date
     exam: date
-    study_days: set[int]
+    study_days: list[int]         # ISO: 1=Pzt … 7=Paz
     daily_minutes: int
+    topics: list[Topic]
     target: int = 70
     level: str = "medium"
     tools: list[str] = field(default_factory=lambda: ["summary", "qa", "cards", "quiz"])
-    topics: list[Topic] = field(default_factory=list)
-    pretest_done: bool = True
-    posttest_done: bool = False
     retention_days: list[int] = field(default_factory=lambda: [7, 30])
+    assess_questions: int = 15
     first_stage_no: int = 1
-    include_retention: bool = True
 
 
 @dataclass
-class TaskSpec:
+class Task:
+    position: int
     tool: str
     minutes: int
-    topic: int | None = None
+    topic_position: int | None = None
     params: dict = field(default_factory=dict)
     goal: dict = field(default_factory=dict)
     required: bool = True
 
 
 @dataclass
-class StageSpec:
-    no: int
-    day: date
+class Stage:
+    stage_no: int
+    date: date
     kind: str
-    tasks: list[TaskSpec] = field(default_factory=list)
+    tasks: list[Task] = field(default_factory=list)
 
     @property
-    def minutes(self) -> int:
+    def planned_minutes(self) -> int:
         return sum(t.minutes for t in self.tasks)
 
     @property
-    def topics(self) -> list[int]:
-        return sorted({t.topic for t in self.tasks if t.topic is not None})
+    def topic_positions(self) -> list[int]:
+        return sorted({t.topic_position for t in self.tasks if t.topic_position is not None})
 
 
 @dataclass
-class Plan:
-    stages: list[StageSpec]
-    coverage: float
-    recommended_minutes: int
+class PlanResult:
+    stages: list[Stage]
+    coverage: float                       # 0-1: planlanan öğrenme süresi / gereken öğrenme süresi
+    needed_minutes: int                   # tüm konuları tam kapsamak için gereken toplam öğrenme dakikası
+    recommended_minutes: int              # kapsama %100 olsun diye önerilen günlük dakika
+    deferred_topics: list[int]            # hiç yer bulamayan (en düşük öncelikli) konular
     study_day_count: int
-    skipped_topics: list[int] = field(default_factory=list)   # süre yetmediği için kapsam dışı kalan konular
 
 
-def available_days(start: date, exam: date, study_days: set[int]) -> list[date]:
-    """start ≤ gün < sınav ve haftanın günü (ISO 1-7) seçilmiş olan günler."""
-    if exam <= start:
-        return []
-    return [start + timedelta(i) for i in range((exam - start).days) if (start + timedelta(i)).isoweekday() in study_days]
-
-
-def _norm_weights(topics: list[Topic]) -> dict[int, float]:
-    total = sum(max(t.weight, 0.0) for t in topics)
-    if total <= 0:
-        return {t.position: 1.0 / len(topics) for t in topics}
-    return {t.position: max(t.weight, 0.0) / total for t in topics}
-
-
-def priority(t: Topic, w: float) -> float:
-    return w * (1 - t.mastery) * (1.5 if t.focus else 1.0) + 0.05
-
-
-def _learn_tools(tools: list[str]) -> list[str]:
-    chosen = [x for x in LEARN_ORDER if x in tools]
-    return chosen or ["summary", "qa"]
-
-
-def _review_tool(tools: list[str]) -> str:
-    return "review" if ("cards" in tools or "review" in tools) else ("quiz" if "quiz" in tools else "qa")
-
-
-def topic_need(t: Topic, w: float, n_topics: int, tools: list[str], level: str, target: int) -> float:
-    block = sum(BLOCK_MINUTES[x] for x in _learn_tools(tools))
-    share = min(2.0, max(0.6, w * n_topics))
-    focus = 1.25 if t.focus else 1.0
-    return block * share * (1 - 0.6 * t.mastery) * LEVEL_K.get(level, 1.0) * (target / 70) * focus
-
-
-def _units(t: Topic, minutes: float, tools: list[str], level: str, daily: int) -> list[TaskSpec]:
-    """Bir konunun öğrenme bloğu: seçili araçlardan sıralı görevler, süre araçların varsayılan payına göre bölünür."""
-    chosen = _learn_tools(tools)
-    k = max(1, min(len(chosen), int(minutes // UNIT_MIN)))     # süre azsa daha az araç: her görev en az ~4 dk
-    if k < len(chosen):
-        keep = sorted(chosen, key=TOOL_PRIORITY.index)[:k]
-        chosen = [x for x in chosen if x in keep]
-    base = sum(BLOCK_MINUTES[x] for x in chosen)
-    out = []
-    for tool in chosen:
-        m = max(3, min(daily, round(minutes * BLOCK_MINUTES[tool] / base)))
-        out.append(TaskSpec(tool, m, t.position, *_params_goal(tool, m, level)))
+# ------------------------------------------------------------------------------------------------ yardımcılar
+def eligible_days(start: date, exam: date, study_days: list[int]) -> list[date]:
+    """start <= gün < exam ve haftanın günü seçilmiş olanlar."""
+    wanted = set(study_days)
+    out, d = [], start
+    while d < exam and len(out) < MAX_DAYS:
+        if d.isoweekday() in wanted:
+            out.append(d)
+        d += timedelta(days=1)
     return out
 
 
-def _params_goal(tool: str, minutes: int, level: str) -> tuple[dict, dict]:
-    if tool == "summary":
-        return {"level": SUMMARY_LEVEL.get(level, "medium")}, {"exists": True}
-    if tool == "qa":
-        return {}, {"questions": max(1, min(5, minutes // 5))}
-    if tool == "cards":
-        return {"count": 8}, {"cards": 5}
-    if tool == "quiz":
-        return {"count": 5, "difficulty": level}, {"attempts": 1}
-    if tool in ("audio", "read"):
-        return {}, {"self": True}
-    return {}, {}
+def priority(t: Topic) -> float:
+    """p_t = w_t · (1 − m_t) · (odak ? 1,5 : 1) + 0,05"""
+    return t.weight * (1 - t.mastery) * (FOCUS_BOOST if t.focus else 1.0) + 0.05
 
 
-def _review_task(tool: str, topics: list[int], minutes: int, level: str) -> TaskSpec:
-    if tool == "review":
-        return TaskSpec("review", minutes, None, {"topics": topics}, {"reviews": max(5, 3 * len(topics))})
-    p, g = _params_goal(tool, minutes, level)
-    p = {**p, "topics": topics}
-    return TaskSpec(tool, minutes, None, p, g)
+def needed_minutes(t: Topic, level: str, target: int) -> float:
+    """R_t = taban · (1 − 0,6·m_t) · seviye · (S/70). Taban belgedeki paya göre 12-45 dk."""
+    base = min(45.0, max(12.0, 12.0 + 60.0 * t.weight))
+    return base * (1 - 0.6 * t.mastery) * LEVEL_K.get(level, 1.0) * (target / 70.0)
 
 
-def _assess(kind: str, offset: int = 0) -> TaskSpec:
-    return TaskSpec("assessment", ASSESS_MIN[kind], None, {"kind": kind, "offset": offset}, {"completed": True})
+def assess_minutes(questions: int, cap: int) -> int:
+    return max(1, min(cap, max(MIN_TASK, round(questions * 0.75))))
 
 
-def plan_roadmap(inp: PlanInput) -> Plan:
+def _tools(tools: list[str]) -> list[str]:
+    chosen = [t for t in KEEP_ORDER if t in set(tools)]
+    return chosen or ["summary", "qa", "cards", "quiz"]
+
+
+def _block(topic: Topic, budget: float, inp: PlanInput) -> list[Task]:
+    """Bir konunun öğrenme bloğu: özet/dinleme → soru-cevap → kart → mini test (seçili araçlardan)."""
+    chosen = _tools(inp.tools)
+    k = max(1, min(len(chosen), int(budget // MIN_TASK)))
+    kept = chosen[:k]                                    # KEEP_ORDER sırasıyla en önemliler
+    ordered = [t for t in BLOCK_ORDER if t in kept]
+    wsum = sum(TOOL_WEIGHT[t] for t in ordered)
+    pages = {}
+    if topic.page_from and topic.page_to:
+        pages = {"page_from": topic.page_from, "page_to": topic.page_to}
+    tasks: list[Task] = []
+    for tool in ordered:
+        m = max(MIN_TASK, round(budget * TOOL_WEIGHT[tool] / wsum))
+        params: dict = dict(pages)
+        goal: dict = {}
+        required = True
+        if tool == "summary":
+            params["level"] = SUMMARY_LEVEL.get(inp.level, "medium")
+        elif tool == "audio":
+            required = "summary" not in kept         # özetle birlikte seçildiyse dinleme isteğe bağlı
+        elif tool == "qa":
+            goal = {"questions": 2}
+        elif tool == "cards":
+            n = max(3, min(15, round(m * 0.8)))
+            params["count"] = n
+            goal = {"cards": max(3, n // 2)}
+        elif tool == "quiz":
+            params.update({"count": max(3, min(10, round(m * 0.6))), "difficulty": inp.level})
+            goal = {"attempts": 1}
+        tasks.append(Task(0, tool, m, topic.position, params, goal, required))
+    return tasks
+
+
+def _layout(n: int) -> list[str]:
+    """n çalışma günü için aşama türleri."""
+    if n == 1:
+        return ["learn"]
+    kinds = ["learn"] * n
+    kinds[-1] = "posttest"
+    mixed = min(max(1, int(0.2 * n + 0.5)), n - 2) if n >= 3 else 0
+    for i in range(mixed):
+        kinds[n - 2 - i] = "mixed"
+    if n >= 6:
+        kinds[n - 2] = "mock"
+    return kinds
+
+
+# ------------------------------------------------------------------------------------------------ planlayıcı
+def plan_roadmap(inp: PlanInput) -> PlanResult:
     if not inp.topics:
-        raise PlanError("Konu listesi boş")
+        raise PlanError("Plan için en az bir konu gerekir")
     if not 10 <= inp.daily_minutes <= 600:
         raise PlanError("Günlük süre 10-600 dakika olmalı")
-    days = available_days(inp.start, inp.exam, inp.study_days)
+    days = eligible_days(inp.start, inp.exam, inp.study_days)
     if not days:
-        raise PlanError("Seçilen tarih aralığında çalışma günü yok")
-    daily = inp.daily_minutes
-    cap_limit = int(daily * OVERFLOW)
+        raise PlanError("Seçilen çalışma günlerinden hiçbiri tarih aralığına düşmüyor")
+
     n = len(days)
-    stages = [StageSpec(inp.first_stage_no + i, d, "learn") for i, d in enumerate(days)]
+    cap = int(inp.daily_minutes * OVERSHOOT)
+    kinds = _layout(n)
+    stages = [Stage(inp.first_stage_no + i, d, k) for i, (d, k) in enumerate(zip(days, kinds))]
+    used = [0] * n
+    topics = sorted(inp.topics, key=lambda t: t.position)
+    pr = {t.position: priority(t) for t in topics}
 
-    # --- sabit aşamalar
-    if not inp.pretest_done:
-        stages[0].kind = "pretest"
-        stages[0].tasks.append(_assess("pre"))
-    if not inp.posttest_done:
-        last = stages[-1]
-        if n >= 2 or inp.pretest_done:
-            last.kind = "posttest"
-        last.tasks.append(_assess("post"))     # son görev olarak sonra yeniden sıralanır
-    mock_idx = n - 2 if n >= 6 else None
-    if mock_idx is not None:
-        stages[mock_idx].kind = "mock"
+    # -- son test (her zaman son aşamada)
+    a_min = assess_minutes(inp.assess_questions, cap)
+    last = n - 1
 
-    # Öğrenme günleri: sabit (ön test hariç) olmayan ve sondaki karışık tekrar diliminden önceki günler
-    free = [i for i, s in enumerate(stages) if s.kind == "learn"]
-    if inp.pretest_done is False and stages[0].kind == "pretest":
-        free = [0] + free                     # ön test günündeki kalan süre de öğrenmeye açılır
-    mixed_tail = math.floor(len(free) * 0.2) if len(free) >= 5 else 0
-    learn_idx = free[: len(free) - mixed_tail] if mixed_tail else free
-    if not learn_idx:                          # 1 günlük rota gibi uç durumlar: son gün de öğrenmeye açılır
-        learn_idx = [len(stages) - 1]
-    for i in free[len(free) - mixed_tail:] if mixed_tail else []:
-        stages[i].kind = "mixed"
+    # -- öğrenme günleri ve kapasiteleri
+    learn_idx = [i for i, k in enumerate(kinds) if k == "learn"]
+    limit = {}
+    for j, i in enumerate(learn_idx):
+        lim = cap if j == 0 else int(cap * (1 - REVIEW_SHARE))
+        if n == 1:
+            lim = max(0, cap - a_min)
+        limit[i] = lim
 
-    def room(i: int) -> int:
-        return daily - stages[i].minutes
-
-    # --- konu ihtiyaçları ve kapsama
-    weights = _norm_weights(inp.topics)
-    tools = inp.tools
-    to_learn = [t for t in inp.topics if not t.learned]
-    need = {t.position: topic_need(t, weights[t.position], len(inp.topics), tools, inp.level, inp.target) for t in to_learn}
-    review_share = 0.2 if len(learn_idx) > 1 else 0.0
-    learn_cap = sum(max(0, room(i)) for i in learn_idx) * (1 - review_share)
+    need = {t.position: needed_minutes(t, inp.level, inp.target) for t in topics}
     total_need = sum(need.values())
-    coverage = 1.0 if total_need <= 0 else min(1.0, learn_cap / total_need)
-    recommended = daily
-    if coverage < 1.0 and learn_cap > 0:
-        recommended = min(600, int(math.ceil(daily * total_need / learn_cap / 5.0) * 5))
-    skipped: list[int] = []
-    if to_learn and learn_cap < MIN_BLOCK * len(to_learn):
-        # Her konuya en küçük blok bile sığmıyor: öncelikli konuları tut, kalanı kapsam dışı bırak (dürüstçe raporlanır)
-        k = max(1, int(learn_cap // MIN_BLOCK))
-        ranked = sorted(to_learn, key=lambda x: priority(x, weights[x.position]), reverse=True)
-        keep = {x.position for x in ranked[:k]}
-        skipped = sorted(x.position for x in to_learn if x.position not in keep)
-        to_learn = [x for x in to_learn if x.position in keep]
-        coverage = min(coverage, sum(weights[x.position] for x in to_learn))
-        need = {x.position: need[x.position] for x in to_learn}
-        recommended = min(600, int(math.ceil(daily * MIN_BLOCK * len(inp.topics) / max(learn_cap, 1.0) / 5.0) * 5))
+    total_cap = sum(limit.values())
+    f = min(1.0, 0.97 * total_cap / total_need) if total_need > 0 else 1.0
 
-    # --- öğrenme bloklarını günlere dök (belge sırasıyla)
-    learned_on: dict[int, int] = {t.position: -1 for t in inp.topics if t.learned}   # -1: zaten öğrenildi
-    li = 0
-    day_learn_cap = {i: max(0, int(room(i) * (1 - review_share))) if i != learn_idx[0] else max(0, room(i))
-                     for i in learn_idx}
-    used = {i: 0 for i in learn_idx}
-    kept_need = sum(need.values())
-    extra = max(0.0, learn_cap - MIN_BLOCK * len(to_learn))
-    for t in sorted(to_learn, key=lambda x: x.position):
-        # İhtiyaç kapasiteye sığıyorsa olduğu gibi; sığmıyorsa herkese en küçük blok + kalan kapasite ihtiyaçla orantılı
-        minutes = need[t.position] if kept_need <= learn_cap else MIN_BLOCK + extra * need[t.position] / kept_need
-        for u in _units(t, minutes, tools, inp.level, daily):
-            placed = False
-            while li < len(learn_idx):
-                i = learn_idx[li]
-                if used[i] + u.minutes <= day_learn_cap[i] or (used[i] == 0 and stages[i].minutes == 0):
-                    stages[i].tasks.append(u)
-                    used[i] += u.minutes
-                    learned_on[t.position] = i
-                    placed = True
+    # -- öğrenme bloklarını belge sırasıyla yerleştir
+    placed_by_topic: dict[int, list[tuple[int, Task]]] = {t.position: [] for t in topics}
+    unplaced: list[tuple[int, Task]] = []
+    ptr = 0
+    for t in topics:
+        for task in _block(t, need[t.position] * f, inp):
+            while ptr < len(learn_idx) and limit[learn_idx[ptr]] - used[learn_idx[ptr]] < MIN_TASK:
+                ptr += 1
+            slot = None
+            for q in range(ptr, len(learn_idx)):
+                i = learn_idx[q]
+                if used[i] + task.minutes <= limit[i]:
+                    slot = i
                     break
-                li += 1
-            if not placed:
-                # Hiçbir öğrenme gününde yer yok: konunun hiç bloğu yoksa en küçük bloğu en boş güne koy; aksi halde bırak
-                if learned_on.get(t.position) is None:
-                    i = max(learn_idx, key=room)
-                    mini = TaskSpec(u.tool, min(u.minutes, MIN_BLOCK), u.topic, u.params, u.goal)
-                    nothing_learned = not any(x.topic is not None for st in stages for x in st.tasks)
-                    if stages[i].minutes + mini.minutes <= cap_limit or nothing_learned:
-                        stages[i].tasks.append(mini)
-                        learned_on[t.position] = i
-                    else:                       # en küçük blok bile sığmıyor: konu kapsam dışı kalır (raporlanır)
-                        skipped.append(t.position)
-                        coverage = min(coverage, max(0.0, sum(weights[x.position] for x in inp.topics
-                                                              if x.position not in skipped)))
-                li = len(learn_idx)
-
-    # Her konu en az bir blok: (yukarıdaki döngü garanti eder; yine de denetle)
-    for t in to_learn:
-        if learned_on.get(t.position) is None and t.position not in skipped:
-            i = learn_idx[-1]
-            u = _units(t, MIN_TOPIC_MIN, ["summary"], inp.level, daily)[0]
-            stages[i].tasks.append(u)
-            learned_on[t.position] = i
-
-    # --- aralıklı tekrar yerleşimi
-    rtool = _review_tool(tools)
-    review_scale = max(0.25, min(1.0, n / 30))
-    reviews: dict[int, list[int]] = {}
-    last_idx = len(stages) - 1
-    for pos, li_ in learned_on.items():
-        base_day = stages[li_].day if li_ >= 0 else inp.start - timedelta(1)
-        targets = sorted({max(1, round(o * review_scale)) for o in REVIEW_OFFSETS})
-        for off in targets:
-            due = base_day + timedelta(off)
-            j = next((k for k, s in enumerate(stages) if s.day >= due), None)
-            if j is None or (li_ >= 0 and j <= li_):
+            if slot is None:
+                unplaced.append((t.position, task))
                 continue
-            reviews.setdefault(j, [])
-            if pos not in reviews[j]:
-                reviews[j].append(pos)
-    # karışık / deneme günlerinde tüm konular tekrar edilir
-    weakest = [t.position for t in sorted(inp.topics, key=lambda t: priority(t, weights[t.position]), reverse=True)]
-    for i, s in enumerate(stages):
-        if s.kind in ("mixed", "mock"):
-            reviews[i] = sorted(set(reviews.get(i, [])) | set(learned_on))
-    for i, poss in sorted(reviews.items()):
-        poss = sorted(set(poss))
-        r = room(i)
-        if r < REVIEW_MIN_PER_TOPIC and stages[i].tasks:
+            stages[slot].tasks.append(task)
+            used[slot] += task.minutes
+            placed_by_topic[t.position].append((slot, task))
+    # boşlukları doldur: sığmayanlar için kalan boşluğa kısaltılmış görev (konu başına en az bir blok)
+    for pos, task in sorted(unplaced, key=lambda x: (bool(placed_by_topic[x[0]]), -pr[x[0]])):
+        for i in learn_idx:
+            free = limit[i] - used[i]
+            if free >= MIN_TASK:
+                task.minutes = min(task.minutes, free)
+                if task.tool == "cards":
+                    task.params["count"] = max(3, min(task.params.get("count", 8), round(task.minutes * 0.8)))
+                    task.goal = {"cards": max(3, task.params["count"] // 2)}
+                stages[i].tasks.append(task)
+                used[i] += task.minutes
+                placed_by_topic[pos].append((i, task))
+                break
+    deferred = [p for p, v in placed_by_topic.items() if not v]
+    placed_minutes = sum(t.minutes for v in placed_by_topic.values() for _, t in v)
+    coverage = round(min(1.0, placed_minutes / total_need), 3) if total_need > 0 else 1.0
+
+    weak = [t.position for t in sorted(topics, key=lambda t: -pr[t.position]) if t.position not in deferred]
+    # -- karışık / deneme aşamaları
+    for i, k in enumerate(kinds):
+        if k not in ("mixed", "mock"):
             continue
-        m = max(REVIEW_MIN_PER_TOPIC, min(max(r, REVIEW_MIN_PER_TOPIC), REVIEW_MIN_PER_TOPIC * len(poss), 30))
-        stages[i].tasks.append(_review_task(rtool, poss, m, inp.level))
+        quiz_m = max(MIN_TASK, int(cap * (0.5 if k == "mock" else 0.4)))
+        rev_m = max(MIN_TASK, int(cap * 0.3))
+        if quiz_m + rev_m > cap:
+            quiz_m, rev_m = max(1, cap - MIN_TASK), MIN_TASK if cap > MIN_TASK else 1
+        top = weak[:max(1, min(5, len(weak)))]
+        quiz = Task(0, "quiz", quiz_m, None,
+                    {"count": 10 if k == "mock" else 6, "difficulty": inp.level, "topics": top, "mock": k == "mock"},
+                    {"attempts": 1})
+        rev = Task(0, "review", rev_m, None, {"scope": "due", "topics": top}, {"reviews": max(5, rev_m)})
+        stages[i].tasks += [rev, quiz]
+        used[i] += quiz_m + rev_m
 
-    # deneme günü: zayıf konulara test
-    if mock_idx is not None:
-        s = stages[mock_idx]
-        r = room(mock_idx)
-        if r >= 10:
-            p, g = _params_goal("quiz", 10, inp.level)
-            s.tasks.append(TaskSpec("quiz", min(20, r), None, {**p, "count": 10, "topics": weakest[:3]}, g))
-    # karışık günlerde boş yer kalırsa en zayıf konulara soru-cevap
-    for i, s in enumerate(stages):
-        if s.kind == "mixed" and room(i) >= 10 and "qa" in tools:
-            s.tasks.append(TaskSpec("qa", min(15, room(i)), weakest[i % len(weakest)], {}, {"questions": 2}, required=False))
+    # -- konu tekrarları (aralıklı): öncelik sırasıyla, yer yoksa en düşük öncelikli düşer
+    allowed = [i for i in range(n) if i != last or n == 1]
+    last_allowed = max(allowed) if allowed else 0
+    sc = max(1.0, n / 30.0)
+    offsets = sorted({max(1, round(o * sc)) for o in BASE_REVIEW_OFFSETS})
+    requests = []
+    for t in topics:
+        if not placed_by_topic[t.position]:
+            continue
+        learned_at = max(i for i, _ in placed_by_topic[t.position])
+        for rank, off in enumerate(offsets):
+            requests.append((-pr[t.position], rank, t.position, learned_at, off))
+    scheduled: set[tuple[int, int]] = set()
+    if n > 1:
+        for _, _, pos, learned_at, off in sorted(requests):
+            target = min(learned_at + off, last_allowed)
+            if target <= learned_at:
+                continue
+            for i in list(range(target, last_allowed + 1)) + list(range(target - 1, learned_at, -1)):
+                if (pos, i) in scheduled or used[i] + REVIEW_MIN > cap:
+                    continue
+                stages[i].tasks.append(Task(0, "review", REVIEW_MIN, pos,
+                                            {"scope": "topic"}, {"reviews": 5}, required=False))
+                used[i] += REVIEW_MIN
+                scheduled.add((pos, i))
+                break
 
-    # boş kalan gün olmasın
-    for i, s in enumerate(stages):
-        if not s.tasks:
-            learned_so_far = sorted(p for p, k in learned_on.items() if k < i)
-            if learned_so_far:
-                s.tasks.append(_review_task(rtool, learned_so_far, min(daily, 15), inp.level))
-                s.kind = "review"
-            else:
-                s.tasks.append(TaskSpec("read", min(daily, 15), inp.topics[0].position, {}, {"self": True}))
+    # -- son aşama: kısa tekrar + son test
+    if n > 1:
+        rest = cap - a_min
+        if rest >= MIN_TASK:
+            m = min(10, rest)
+            stages[last].tasks.append(Task(0, "review", m, None, {"scope": "due", "topics": weak[:5]},
+                                           {"reviews": max(5, m)}, required=False))
+            used[last] += m
+    stages[last].tasks.append(Task(0, "assessment", a_min, None, {"kind": "post"}, {}))
+    used[last] += a_min
 
-    # tür düzeltmesi ve sıralama: değerlendirme ön testte başa, son testte sona
+    # -- görev sırası: aynı gün içinde önce öğrenme, sonra tekrar, en sonda ölçüm; konumları numarala
+    rank = {"summary": 0, "audio": 1, "qa": 2, "cards": 3, "quiz": 4, "review": 5, "assessment": 9}
+
+    def order(t: Task):
+        phase = 2 if t.tool == "assessment" else 1 if (t.tool == "review" or t.topic_position is None) else 0
+        return (phase, t.topic_position or 0, rank.get(t.tool, 6))
+
     for s in stages:
-        if s.kind == "learn" and not any(t.tool in LEARN_ORDER and t.topic is not None for t in s.tasks):
-            s.kind = "review"
-        pre = [t for t in s.tasks if t.tool == "assessment" and t.params.get("kind") == "pre"]
-        post = [t for t in s.tasks if t.tool == "assessment" and t.params.get("kind") == "post"]
-        mid = [t for t in s.tasks if t.tool != "assessment"]
-        s.tasks = pre + mid + post
+        s.tasks.sort(key=order)
+        for p, t in enumerate(s.tasks, 1):
+            t.position = p
 
-    # kalıcılık aşamaları (sınavdan sonra; çalışma günü seçiminden bağımsız)
-    if inp.include_retention:
-        no = stages[-1].no
-        for off in sorted({d for d in inp.retention_days if 7 <= d <= 30})[:2]:
-            no += 1
-            stages.append(StageSpec(no, inp.exam + timedelta(off), "retention", [_assess("retention", off)]))
+    # -- sınav sonrası kalıcılık aşamaları
+    nxt = inp.first_stage_no + n
+    for d in sorted({int(x) for x in inp.retention_days if 1 <= int(x) <= 60}):
+        stages.append(Stage(nxt, inp.exam + timedelta(days=d), "retention",
+                            [Task(1, "assessment", assess_minutes(max(5, ceil(inp.assess_questions * 0.67)), cap),
+                                  None, {"kind": "retention", "offset_days": d}, {})]))
+        nxt += 1
 
-    return Plan(stages=stages, coverage=round(coverage, 3), recommended_minutes=recommended, study_day_count=n,
-                skipped_topics=sorted(set(skipped)))
+    recommended = inp.daily_minutes if coverage >= 0.999 else min(600, ceil(inp.daily_minutes / max(coverage, 0.05)))
+    return PlanResult(stages, coverage, ceil(total_need), recommended, deferred, n)
 
 
-# ---------------------------------------------------------------------------------------------------------
-# Yeniden dengeleme: geçmiş günlerde yapılmamış görevleri ileriye kaydırır (saf fonksiyon)
+# ------------------------------------------------------------------------------------------------ yeniden dengeleme
 @dataclass
-class Move:
-    task_id: str
-    to_stage_no: int
-    from_stage_no: int
+class RbTask:
+    id: str
+    minutes: int
+    tool: str
+    required: bool = True
+    status: str = "todo"
 
 
-def rebalance(stages: list[dict], today: date, daily_minutes: int) -> tuple[list[int], list[Move]]:
-    """stages: [{"stage_no", "scheduled_date": date, "kind", "status", "tasks": [{"id","tool","minutes","status",
-    "required","params"}]}]. Dönüş: (missed olarak işaretlenecek aşama no'ları, taşınacak görevler).
+@dataclass
+class RbStage:
+    stage_no: int
+    status: str                   # open | done | missed
+    kind: str
+    capacity: int                 # günlük süre × 1,10
+    tasks: list[RbTask] = field(default_factory=list)
 
-    - Bugünden önceki 'open' aşamalar 'missed' olur.
-    - Yapılmamış zorunlu öğrenme görevleri bugünden itibaren ilk boş yeri olan aşamaya (son test ve kalıcılık hariç)
-      taşınır; yer yoksa son test gününden önceki aşamaya eklenir (kaybolmaz ama günü aşabilir).
-    - Kaçırılan tekrar görevleri taşınmaz (SM-2 kart vadeleri zaten ileri kayar); ön test bugüne taşınır.
-    - Son test ve kalıcılık testleri taşınmaz (tarihleri ölçüm tasarımının parçasıdır).
-    """
-    cap = int(daily_minutes * OVERFLOW)
-    future = [s for s in sorted(stages, key=lambda s: s["stage_no"])
-              if s["scheduled_date"] >= today and s["kind"] not in ("posttest", "retention") and s["status"] == "open"]
-    load = {s["stage_no"]: sum(t["minutes"] for t in s["tasks"] if t["status"] == "todo") for s in future}
-    missed, moves = [], []
-    for s in sorted(stages, key=lambda s: s["stage_no"]):
-        if s["scheduled_date"] >= today or s["status"] != "open":
+    @property
+    def used(self) -> int:
+        return sum(t.minutes for t in self.tasks if t.status == "todo")
+
+
+@dataclass
+class RebalanceResult:
+    moves: list[tuple[str, int]] = field(default_factory=list)       # (görev id, hedef aşama no)
+    dropped: list[str] = field(default_factory=list)                 # düşürülen tekrar görevleri
+    overflow: list[str] = field(default_factory=list)                # kapasiteyi aşarak yerleşen zorunlu görevler
+
+
+_MOVABLE_KINDS = ("learn", "review", "mixed", "mock")
+
+
+def rebalance(stages: list[RbStage]) -> RebalanceResult:
+    """Kaçırılan (status='missed') aşamalardaki bekleyen görevleri, açık (open) ve taşmaya uygun sonraki aşamalara kaydırır.
+
+    Öncelik: zorunlu öğrenme görevleri > diğerleri > tekrarlar. Yer yoksa önce tekrarlar düşer; zorunlu öğrenme görevi
+    için hedef aşamadaki tekrarlar düşürülerek yer açılır; yine olmazsa en boş aşamaya (kapasiteyi aşarak) konur."""
+    res = RebalanceResult()
+    missed = [s for s in stages if s.status == "missed"]
+    targets = [s for s in stages if s.status == "open" and s.kind in _MOVABLE_KINDS]
+    if not targets:
+        return res
+    queue: list[tuple[int, int, RbTask]] = []
+    for s in missed:
+        for t in s.tasks:
+            if t.status != "todo":
+                continue
+            queue.append((0 if (t.required and t.tool != "review") else 2 if t.tool == "review" else 1, s.stage_no, t))
+    queue.sort(key=lambda x: (x[0], x[1]))
+    for prio, _, t in queue:
+        dest = next((s for s in targets if s.capacity - s.used >= t.minutes), None)
+        if dest is None and t.tool == "review":
+            res.dropped.append(t.id)
             continue
-        todo = [t for t in s["tasks"] if t["status"] == "todo"]
-        if not todo:
-            continue
-        missed.append(s["stage_no"])
-        for t in todo:
-            if not t.get("required", True) or t["tool"] == "review":
+        if dest is None and prio == 0:
+            # tekrarları düşürerek yer aç
+            for s in targets:
+                droppable = sorted([x for x in s.tasks if x.tool == "review" and x.status == "todo" and not x.required],
+                                   key=lambda x: x.minutes)
+                free = s.capacity - s.used
+                freed = []
+                for x in droppable:
+                    if free >= t.minutes:
+                        break
+                    free += x.minutes
+                    freed.append(x)
+                if free >= t.minutes:
+                    for x in freed:
+                        x.status = "skipped"
+                        res.dropped.append(x.id)
+                    dest = s
+                    break
+        if dest is None:
+            if prio == 0:
+                dest = max(targets, key=lambda s: s.capacity - s.used)
+                res.overflow.append(t.id)
+            else:
+                res.dropped.append(t.id)
                 continue
-            if t["tool"] == "assessment" and (t.get("params") or {}).get("kind") != "pre":
-                continue
-            target = next((f for f in future if load[f["stage_no"]] + t["minutes"] <= cap), None)
-            if target is None and future:
-                target = future[-1]
-            if target is None:
-                continue
-            load[target["stage_no"]] += t["minutes"]
-            moves.append(Move(t["id"], target["stage_no"], s["stage_no"]))
-    return missed, moves
+        dest.tasks.append(t)
+        res.moves.append((t.id, dest.stage_no))
+    return res

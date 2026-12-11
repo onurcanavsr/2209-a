@@ -1,26 +1,29 @@
 "use client";
-import type { AsamaOzet } from "@/lib/rota/api";
-import { ASAMA_AD } from "@/lib/rota/gorev";
-import { useT } from "@/lib/i18n/client";
+import { useLang } from "@/lib/i18n/client";
+import { gunYaz } from "@/lib/i18n/core";
+import { ASAMA_AD, type Asama, type Konu } from "@/lib/rota/api";
 
-const DURUM: Record<AsamaOzet["status"], string> = { open: "Açık", done: "Tamamlandı", missed: "Kaçırıldı" };
+const DURUM = { open: "bekliyor", done: "tamamlandı", missed: "kaçırıldı" } as const;
 
-/** Haritanın erişilebilir (ekran okuyucu ve klavye) karşılığı: aynı bilgiyi sıralı listede verir. */
-export default function AsamaListesi({ asamalar, secili, karakter, onSec }: { asamalar: AsamaOzet[]; secili: number; karakter: number; onSec: (n: number) => void }) {
-  const t = useT();
+/** Haritanın erişilebilir eşi: sıralı liste, klavyeyle gezilir. */
+export default function AsamaListesi({ asamalar, konular, secili, onSec }: { asamalar: Asama[]; konular: Konu[]; secili: number | null; onSec: (no: number) => void }) {
+  const { lang, t } = useLang();
+  const toplam = asamalar.filter((a) => a.kind !== "retention").length;
+  const ad = (p: number) => konular.find((k) => k.position === p)?.title;
   return (
-    <nav aria-label={t("Aşamalar")}>
-      <ol className="rota-asamalar">
-        {asamalar.map((a) => (
-          <li key={a.stage_no}>
-            <button type="button" className={`rota-asama ${a.status} ${secili === a.stage_no ? "secili" : ""}`} aria-current={secili === a.stage_no ? "true" : undefined} onClick={() => onSec(a.stage_no)}>
-              <span className="rota-no">{a.stage_no}</span>
-              <span>{a.date} · {t(ASAMA_AD[a.kind] ?? a.kind)}</span>
-              <span className="hint">{t(DURUM[a.status])} · {a.tasks_done}/{a.tasks_total}{karakter === a.stage_no ? ` · ${t("Karakterin burada")}` : ""}</span>
+    <ol className="rota-asamalar" aria-label={t("Aşamalar")}>
+      {asamalar.map((a) => {
+        const konuYazi = a.topic_positions.map(ad).filter(Boolean).slice(0, 3).join(", ");
+        return (
+          <li key={a.id}>
+            <button type="button" className="btn sec" aria-current={secili === a.stage_no ? "true" : undefined} onClick={() => onSec(a.stage_no)}
+              style={{ width: "100%", textAlign: "left", marginBottom: 6 }}>
+              {a.kind === "retention" ? t("Bonus aşama") : t("Aşama {n} / {m}", { n: a.stage_no, m: toplam })} – {gunYaz(lang, a.scheduled_date + "T12:00:00", { day: "numeric", month: "long" })} – {t(ASAMA_AD[a.kind])}
+              {konuYazi ? ` – ${konuYazi}` : ""} – {t(DURUM[a.status])}
             </button>
           </li>
-        ))}
-      </ol>
-    </nav>
+        );
+      })}
+    </ol>
   );
 }

@@ -1,32 +1,30 @@
-/** Rota haritasının yol noktaları. SAF fonksiyon: hem 2D (SVG) hem 3D (three.js) harita aynı yerleşimi kullanır.
- *  N (kullanıcının seçtiği aşama sayısı) kadar nokta, yılan (boustrophedon) düzeninde üretilir; satır uzunluğu N'e göre ölçeklenir. */
+// Harita yol noktaları (saf). N aşama için yılan (zigzag) düzeninde noktalar üretir; N büyüdükçe aralık sıklaşır.
+export type Nokta = { x: number; y: number };
 
-export type Nokta = { x: number; y: number; z: number };
-
-export const ARALIK = 2.2;          // iki ada arası mesafe (dünya birimi)
-
-/** Bir satırdaki ada sayısı: küçük rotalarda 3-4, büyüklerde en çok 10 (harita çok uzamasın). */
-export function satirUzunlugu(n: number): number {
-  return Math.max(3, Math.min(10, Math.ceil(Math.sqrt(Math.max(1, n) * 1.6))));
-}
-
-export function yolNoktalari(n: number): Nokta[] {
-  const sayi = Math.max(0, Math.floor(n));
-  const w = satirUzunlugu(sayi);
-  const out: Nokta[] = [];
-  for (let i = 0; i < sayi; i++) {
-    const satir = Math.floor(i / w);
-    const sutun = i % w;
-    const x = satir % 2 === 0 ? sutun : w - 1 - sutun;                 // yılan: tek satırlar ters yönde
-    out.push({ x: x * ARALIK, z: satir * ARALIK * 1.25, y: Math.sin(i * 0.9) * 0.18 });
+/** N (1-200) nokta: genişlik W içinde satır başına en çok `sutun` nokta, satırlar sırayla sola/sağa akar. Sınırlar [pad, W-pad]. */
+export function yolNoktalari(n: number, W = 640, sutun = 5, pad = 40, satirYuk = 90): { noktalar: Nokta[]; H: number } {
+  const N = Math.max(1, Math.min(200, Math.floor(n)));
+  const sut = Math.max(2, Math.min(sutun, N));
+  const kullan = W - 2 * pad;
+  const adim = sut > 1 ? kullan / (sut - 1) : 0;
+  const noktalar: Nokta[] = [];
+  for (let i = 0; i < N; i++) {
+    const satir = Math.floor(i / sut);
+    const k = i % sut;
+    const x = pad + (satir % 2 === 0 ? k : sut - 1 - k) * adim;
+    noktalar.push({ x: Math.round(x * 10) / 10, y: pad + satir * satirYuk });
   }
-  return out;
+  const satirlar = Math.ceil(N / sut);
+  return { noktalar, H: 2 * pad + (satirlar - 1) * satirYuk };
 }
 
-/** Noktaları orijin ortada olacak şekilde kaydırır (kamera/viewBox için) ve sınırları verir. */
-export function sinirlar(p: Nokta[]) {
-  if (!p.length) return { minX: 0, maxX: 0, minZ: 0, maxZ: 0, genislik: 0, derinlik: 0 };
-  const xs = p.map((q) => q.x), zs = p.map((q) => q.z);
-  const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
-  return { minX, maxX, minZ, maxZ, genislik: maxX - minX, derinlik: maxZ - minZ };
+/** Noktaları yumuşak bir SVG yoluna çevirir (ardışık noktalar arası ikinci derece eğri). */
+export function yolSvg(p: Nokta[]): string {
+  if (!p.length) return "";
+  let d = `M${p[0].x} ${p[0].y}`;
+  for (let i = 1; i < p.length; i++) {
+    const a = p[i - 1], b = p[i];
+    d += a.y === b.y ? ` L${b.x} ${b.y}` : ` Q${a.x} ${(a.y + b.y) / 2} ${b.x} ${b.y}`;
+  }
+  return d;
 }

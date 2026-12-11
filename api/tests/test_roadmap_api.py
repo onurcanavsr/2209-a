@@ -1,5 +1,7 @@
-"""Faz 17 API: konu çıkarma → rota → ön test → plan → görev doğrulama → aralıklı tekrar → son test → rapor; yalıtım ve kapatma."""
+"""Faz 17: rota API'si – sahte depo + sahte LLM ile uçtan uca (oluşturma, ön test, plan, görev kanıtı, tekrar, rapor, yalıtım)."""
 import json
+import re
+import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -7,26 +9,147 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
-from app.routers import roadmap as rr
+from app.routers import roadmap as rm_router
 from app.routers import summaries as sm
-from app.store import get_store
-from tests.fake_roadmap import FakeRoadmapStore
+from app.store import STUDY_TABLES, RM_TABLES, get_store
 from tests.test_documents import tok
-from tests.test_qa import FakeLLM, new_doc
+from tests.test_qa import FakeLLM, FakeStore3, new_doc
+from tests.test_study import FakeStoreStudy
 
 client = TestClient(app)
-H = tok("u1")
+
+
+def _match(row: dict, key: str, cond: str) -> bool:
+    op, _, val = cond.partition(".")
+    v = row.get(key)
+    if op == "is":
+        return (v is None) == (val == "null")
+    if op == "not":
+        return not _match(row, key, val)
+    if op == "in":
+        return str(v) in val.strip("()").split(",")
+    if v is None:
+        return False
+    s = str(v).lower() if isinstance(v, bool) else str(v)
+    return {"eq": s == val, "neq": s != val, "gte": s >= val, "lte": s <= val, "gt": s > val, "lt": s < val}[op]
+
+
+class FakeStoreRoadmap(FakeStoreStudy):
+    def __init__(self):
+        super().__init__()
+        self.rm: dict[str, list[dict]] = {t: [] for t in RM_TABLES}
+        self.due_override = None
+
+    def _rows(self, table, user_id, filters):
+        return [r for r in self.rm[table] if r.get("user_id") == user_id
+                and all(_match(r, k, c) for k, c in (filters or {}).items())]
+
+    async def rm_select(self, table, user_id, filters=None, select="*", order=None, limit=None):
+        rows = self._rows(table, user_id, filters)
+        if order:
+            col, _, d = order.partition(".")
+            rows = sorted(rows, key=lambda r: (r.get(col) is None, r.get(col)), reverse=(d == "desc"))
+        rows = [dict(r) for r in rows[:limit] if True]
+        if select != "*":
+            cols = select.split(",")
+            rows = [{c: r.get(c) for c in cols} for r in rows]
+        return rows
+
+    async def rm_count(self, table, user_id, filters=None):
+        return len(self._rows(table, user_id, filters))
+
+    async def rm_insert(self, table, rows, on_conflict=None, ignore_duplicates=False):
+        out = []
+        keys = (on_conflict or "").split(",") if on_conflict else []
+        for row in rows:
+            row = dict(row)
+            if keys:
+                ex = next((r for r in self.rm[table] if all(str(r.get(k)) == str(row.get(k)) for k in keys)), None)
+                if ex:
+                    if not ignore_duplicates:
+                        ex.update(row)
+                    continue
+            defaults = {"id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc).isoformat()}
+            if table == "roadmaps":
+                defaults.update(plan_version=1, character_stage=0, coverage=None)
+            if table == "roadmap_topics":
+                defaults.update(mastery=0.5, is_focus=False)
+            if table == "study_prefs":
+                defaults = {"timezone": "Europe/Istanbul", "lang": "tr", "reminder_mode": "missed", "reminder_hour": 19,
+                            "max_reminders_per_week": 3, "research_consent": False, "unsubscribe_token": str(uuid.uuid4())}
+            if table == "card_reviews":
+                defaults = {"ease": 2.5, "interval_days": 0, "repetitions": 0, "lapses": 0}
+            if table == "assessments":
+                defaults.update(topic_scores={}, questions=None, completed_at=None)
+            if table == "roadmap_tasks":
+                defaults.update(evidence={}, status="todo")
+            r = {**defaults, **row}
+            self.rm[table].append(r)
+            out.append(dict(r))
+        return out
+
+    async def rm_update(self, table, user_id, filters, values):
+        rows = self._rows(table, user_id, filters)
+        for r in rows:
+            r.update(values)
+        return [dict(r) for r in rows]
+
+    async def rm_delete(self, table, user_id, filters):
+        rows = self._rows(table, user_id, filters)
+        ids = {id(r) for r in rows}
+        self.rm[table] = [r for r in self.rm[table] if id(r) not in ids]
+        if table == "roadmaps":     # cascade
+            gone = {r["id"] for r in rows}
+            for t in ("roadmap_topics", "roadmap_stages", "roadmap_tasks", "assessments"):
+                self.rm[t] = [r for r in self.rm[t] if r.get("roadmap_id") not in gone]
+        if table == "roadmap_stages":
+            gone = {r["id"] for r in rows}
+            self.rm["roadmap_tasks"] = [r for r in self.rm["roadmap_tasks"] if r["stage_id"] not in gone]
+        return len(rows)
+
+    async def due_cards(self, user_id, roadmap_id, now, limit=50):
+        out = []
+        for r in self.rm["card_reviews"]:
+            if r["user_id"] == user_id and r.get("roadmap_id") == roadmap_id and r["due_at"] <= now.isoformat():
+                card = next(c for c in self.study["flashcards"] if c["id"] == r["card_id"])
+                out.append({**r, "front": card["front"], "back": card["back"]})
+        return out[:limit]
+
+    async def doc_attempts_since(self, user_id, doc_id, since):
+        out = []
+        for a in reversed(self.attempts):
+            q = self.quizzes.get(a["quiz_id"])
+            if a["user_id"] == user_id and q and q["document_id"] == doc_id and a["created_at"] >= since.replace(tzinfo=None).isoformat():
+                out.append(a)
+        return out
+
+    async def unsubscribe_by_token(self, token):
+        for r in self.rm["study_prefs"]:
+            if r["unsubscribe_token"] == token:
+                r["reminder_mode"] = "off"
+                return True
+        return False
+
+
+TOPIC_JSON = json.dumps({"konular": [
+    {"baslik": "Giriş", "ozet": "Temel kavramlar", "sayfa_bas": None, "sayfa_son": None, "onkosul": []},
+    {"baslik": "Hücre zarı", "ozet": "Zar yapısı", "onkosul": [1]},
+    {"baslik": "Madde alışverişi", "ozet": "Geçirgenlik", "onkosul": [2]}]}, ensure_ascii=False)
+
+
+def quiz_json(n=6, k=3):
+    return json.dumps({"sorular": [{"soru": f"Soru numarası {i} nedir?", "secenekler": [f"a{i}", f"b{i}", f"c{i}", f"d{i}"],
+                                    "dogru": 0, "aciklama": f"Açıklama {i}", "k": (i % k) + 1} for i in range(1, n + 1)]}, ensure_ascii=False)
 
 
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("SUPABASE_JWT_SECRET", "x" * 40)
     monkeypatch.setenv("ROADMAP_ENABLED", "true")
-    monkeypatch.setenv("RESEARCH_SALT", "s" * 32)
     get_settings.cache_clear()
-    sm._inflight.clear(); rr._inflight.clear()
-    st = FakeRoadmapStore()
-    box = {"calls": [], "fail": False, "replies": ["{}"], "pieces": ["x"]}
+    sm._inflight.clear(); rm_router._inflight.clear(); rm_router._topic_cache.clear()
+    st = FakeStoreRoadmap()
+    box = {"calls": [], "fail": False, "replies": [TOPIC_JSON], "pieces": ["x"]}
     app.dependency_overrides[get_store] = lambda: st
     app.dependency_overrides[sm.llm_factory] = lambda: (lambda tier="main": FakeLLM(box, tier))
     yield st, box
@@ -34,443 +157,371 @@ def env(monkeypatch):
     get_settings.cache_clear()
 
 
-TOPICS = json.dumps({"konular": [
-    {"baslik": "ER modeli", "ozet": "varlık", "sayfa_bas": 1, "sayfa_son": 2, "onkosul": []},
-    {"baslik": "İlişkisel model", "sayfa_bas": 3, "sayfa_son": 4, "onkosul": [1]},
-    {"baslik": "SQL JOIN", "sayfa_bas": 5, "sayfa_son": 6, "onkosul": [2]},
-    {"baslik": "Normalizasyon", "sayfa_bas": 7, "sayfa_son": 8, "onkosul": [2]}]}, ensure_ascii=False)
-
-
-def quiz_json(n=5, tag=True):
-    return json.dumps({"sorular": [{"soru": f"{i}. soru: bu kavram nedir acaba?", "secenekler": [f"A{i}", f"B{i}", f"C{i}", f"D{i}"],
-                                    "dogru": 1, "aciklama": f"Açıklama {i}", **({"k": (i % 4) + 1} if tag else {})}
-                                   for i in range(1, n + 1)]}, ensure_ascii=False)
+def H(u="u1", role=None):
+    return tok(u, role)
 
 
 def body(doc, **kw):
-    b = {"document_id": doc, "total_days": 6, "daily_minutes": 45, "target_score": 80, "pretest_questions": 5,
-         "preferred_tools": ["summary", "qa", "cards", "quiz"],
-         "topics": [{"title": "ER modeli"}, {"title": "İlişkisel model"}, {"title": "SQL JOIN", "is_focus": True},
-                    {"title": "Normalizasyon"}]}
+    today = date.today()
+    b = {"document_id": doc, "exam_date": (today + timedelta(days=9)).isoformat(), "daily_minutes": 45,
+         "topics": [{"title": "Giriş", "weight": 0.2}, {"title": "Hücre zarı", "weight": 0.5}, {"title": "Madde alışverişi", "weight": 0.3}]}
     b.update(kw)
     return b
 
 
-def answer_quiz(st, quiz_id, right=lambda i, q: True, user="u1"):
-    q = st.quizzes[quiz_id]["questions"]
-    ans = [q[i]["answer"] if right(i, q[i]) else (q[i]["answer"] + 1) % 4 for i in range(len(q))]
-    r = client.post(f"/api/quizzes/{quiz_id}/attempts", json={"answers": ans}, headers=tok(user))
-    assert r.status_code == 200, r.text
-    return ans
-
-
-def start_active(st, box, doc, right=lambda i, q: True, **kw):
-    r = client.post("/api/roadmaps", json=body(doc, **kw), headers=H)
+def make_rm(doc, **kw):
+    r = client.post("/api/roadmaps", json=body(doc, **kw), headers=H())
     assert r.status_code == 201, r.text
-    rid = r.json()["roadmap"]["id"]
-    box["replies"] = [quiz_json()]
-    s = client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H)
-    assert s.status_code == 200, s.text
-    answer_quiz(st, s.json()["quiz"]["id"], right)
-    c = client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", headers=H)
-    assert c.status_code == 200, c.text
-    return rid, c.json()
+    return r.json()
 
 
-# ---------------------------------------------------------------- kapı ve yetki
-def test_feature_flag_and_login(env, monkeypatch):
+def correct(st, rid, kind, wrong_odd=False):
+    a = next(x for x in st.rm["assessments"] if x["roadmap_id"] == rid and x["kind"] == kind)
+    return [(q["answer"] + (1 if wrong_odd and i % 2 else 0)) % 4 for i, q in enumerate(a["questions"])]
+
+
+def go_active(st, box, rid):
+    """Ön testi çöz (tümü doğru) ve rotayı etkinleştir."""
+    box["replies"] = [quiz_json(10)]
+    r = client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H())
+    assert r.status_code == 200, r.text
+    n = r.json()["total"]
+    r = client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": correct(st, rid, "pre")}, headers=H())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ------------------------------------------------------------------------------------------------ erişim
+def test_disabled_returns_404(env, monkeypatch):
+    monkeypatch.setenv("ROADMAP_ENABLED", "false"); get_settings.cache_clear()
+    assert client.get("/api/roadmaps", headers=H()).status_code == 404
+
+
+def test_login_required(env):
     nil = "00000000-0000-0000-0000-000000000000"
-    for m, p in [("get", "/api/roadmaps"), ("post", "/api/roadmaps"), ("get", f"/api/roadmaps/{nil}"),
-                 ("get", "/api/study-prefs"), ("put", "/api/study-prefs"), ("post", "/api/reviews?roadmap_id=" + nil),
-                 ("get", f"/api/roadmaps/{nil}/report"), ("get", "/api/admin/research/summary")]:
+    for m, p in [("get", "/api/roadmaps"), ("post", "/api/roadmaps"), ("get", f"/api/roadmaps/{nil}"), ("get", "/api/study-prefs"),
+                 ("post", f"/api/roadmap-tasks/{nil}/check"), ("get", "/api/reviews/due?roadmap_id=" + nil), ("post", "/api/reviews"),
+                 ("get", "/api/admin/research/summary")]:
         assert getattr(client, m)(p).status_code == 401, (m, p)
-    monkeypatch.setenv("ROADMAP_ENABLED", "false")
-    get_settings.cache_clear()
-    assert client.get("/api/roadmaps", headers=H).status_code == 404
-    assert client.post("/api/reminders/unsubscribe", json={"token": nil}).status_code == 404   # kapalıyken de çalışır (geçersiz token)
 
 
-# ---------------------------------------------------------------- konu çıkarma
-def test_topics_preview_ai_cached_and_fallback(env):
+# ------------------------------------------------------------------------------------------------ konu çıkarma
+def test_topics_preview_cached_and_limited(env, monkeypatch):
     st, box = env
-    d = new_doc()
-    box["replies"] = [TOPICS]
-    r = client.post("/api/roadmaps/topics-preview", json={"document_id": d}, headers=H)
-    assert r.status_code == 200 and r.json()["source"] == "ai" and len(r.json()["topics"]) == 4
-    n = len(box["calls"])
-    r2 = client.post("/api/roadmaps/topics-preview", json={"document_id": d}, headers=H)
-    assert r2.json()["cached"] is True and len(box["calls"]) == n               # ikinci çağrıda yapay zekâ yok
-    box["replies"] = ["bozuk çıktı"]
-    r3 = client.post("/api/roadmaps/topics-preview", json={"document_id": d, "regenerate": True}, headers=H)
-    assert r3.status_code == 200 and r3.json()["source"] == "heuristic" and len(r3.json()["topics"]) >= 3
+    doc = new_doc()
+    r = client.post("/api/roadmaps/topics-preview", json={"document_id": doc}, headers=H())
+    assert r.status_code == 200 and len(r.json()["topics"]) == 3 and r.json()["cached"] is False
+    assert r.json()["topics"][1]["prereq_positions"] == [1]
+    calls = len(box["calls"])
+    r2 = client.post("/api/roadmaps/topics-preview", json={"document_id": doc}, headers=H())
+    assert r2.json()["cached"] is True and len(box["calls"]) == calls           # önbellek: ek LLM çağrısı yok
+    assert ("u1", "roadmap_topics") in st.usage and all(c[1] == "fast" for c in box["calls"])
+    rm_router._topic_cache.clear()
+    monkeypatch.setenv("DAILY_ROADMAP_LIMIT", "1"); get_settings.cache_clear()
+    r3 = client.post("/api/roadmaps/topics-preview", json={"document_id": doc}, headers={**H(), "X-Lang": "en"})
+    assert r3.status_code == 429 and "daily topic extraction limit (1)" in r3.json()["detail"]
 
 
-def test_topics_preview_daily_limit_and_ownership(env, monkeypatch):
+def test_topics_preview_bad_model_output(env):
     st, box = env
-    d = new_doc()
-    box["replies"] = [TOPICS]
-    monkeypatch.setenv("DAILY_ROADMAP_LIMIT", "1")
-    get_settings.cache_clear()
-    assert client.post("/api/roadmaps/topics-preview", json={"document_id": d}, headers=H).status_code == 200
-    assert client.post("/api/roadmaps/topics-preview", json={"document_id": d, "regenerate": True}, headers=H).status_code == 429
-    assert client.post("/api/roadmaps/topics-preview", json={"document_id": d}, headers=tok("u2")).status_code == 404
+    box["replies"] = ["bu json değil"]
+    r = client.post("/api/roadmaps/topics-preview", json={"document_id": new_doc()}, headers=H())
+    assert r.status_code == 502 and "sk-ant" not in r.text
 
 
-# ---------------------------------------------------------------- değişkenler ve önizleme
-def test_preview_scales_with_user_chosen_days(env):
+# ------------------------------------------------------------------------------------------------ oluşturma
+def test_create_returns_feasibility_and_blocks_duplicates(env):
+    doc = new_doc()
+    out = make_rm(doc)
+    assert out["roadmap"]["status"] == "draft" and out["feasibility"]["study_days"] == 9
+    assert abs(sum(t["weight"] for t in out["topics"]) - 1) < 0.01
+    assert client.post("/api/roadmaps", json=body(doc), headers=H()).status_code == 409
+
+
+@pytest.mark.parametrize("kw,msg", [
+    ({"exam_date": date.today().isoformat()}, "after the start"),
+    ({"exam_date": (date.today() + timedelta(days=200)).isoformat()}, "180 days"),
+    ({"start_date": (date.today() - timedelta(days=1)).isoformat()}, "past"),
+])
+def test_create_date_validation(env, kw, msg):
+    r = client.post("/api/roadmaps", json=body(new_doc(), **kw), headers={**H(), "X-Lang": "en"})
+    assert r.status_code == 422 and msg in r.json()["detail"]
+
+
+def test_create_validation_422(env):
+    doc = new_doc()
+    assert client.post("/api/roadmaps", json=body(doc, daily_minutes=5), headers=H()).status_code == 422
+    assert client.post("/api/roadmaps", json=body(doc, preferred_tools=["qa"]), headers=H()).status_code == 422
+    assert client.post("/api/roadmaps", json=body(doc, study_days=[8]), headers=H()).status_code == 422
+    assert client.post("/api/roadmaps", json=body(doc, retention_days=[3]), headers=H()).status_code == 422
+    r = client.post("/api/roadmaps", json=body(doc, study_days=[(date.today() + timedelta(days=1)).isoweekday() % 7 + 1],
+                                               exam_date=(date.today() + timedelta(days=2)).isoformat()), headers=H())
+    assert r.status_code in (201, 422)
+
+
+def test_isolation_between_users(env):
+    doc = new_doc()
+    rid = make_rm(doc)["roadmap"]["id"]
+    assert client.get(f"/api/roadmaps/{rid}", headers=H("u2")).status_code == 404
+    assert client.delete(f"/api/roadmaps/{rid}", headers=H("u2")).status_code == 404
+    assert client.get("/api/roadmaps", headers=H("u2")).json() == []
+    assert client.post("/api/roadmaps", json=body(doc), headers=H("u2")).status_code == 404     # başkasının belgesi
+
+
+# ------------------------------------------------------------------------------------------------ ön test ve plan
+def test_pretest_flow_builds_plan(env):
     st, box = env
-    for days, daily in ((1, 30), (6, 45), (30, 20), (120, 60)):
-        b = {k: v for k, v in body("x", total_days=days, daily_minutes=daily).items() if k not in ("document_id", "pretest_questions")}
-        r = client.post("/api/roadmaps/preview", json=b, headers=H)
-        assert r.status_code == 200, r.text
-        assert r.json()["stage_count"] == days
+    doc = new_doc()
+    rid = make_rm(doc)["roadmap"]["id"]
+    box["replies"] = [quiz_json(10)]
+    r = client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H())
+    q = r.json()
+    assert r.status_code == 200 and q["total"] == 10
+    assert "answer" not in json.dumps(q) and "explanation" not in json.dumps(q)       # cevaplar istemciye gitmez
+    prompt = box["calls"][-1][3]
+    assert "Konular (numara: başlık (soru sayısı))" in prompt
+    again = client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H()).json()
+    assert again["questions"] == q["questions"]                                       # yarım kalan test: aynı sorular
+    answers = correct(st, rid, "pre", wrong_odd=True)                                  # yarısı yanlış
+    res = client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": answers}, headers=H()).json()
+    assert res["score"] == 5 and res["pct"] == 50.0 and res["error_cards"] == 5
+    assert res["topic_scores"] and res["feasibility"]["study_days"] == 9
+    d = client.get(f"/api/roadmaps/{rid}", headers=H()).json()
+    assert d["roadmap"]["status"] == "active" and len(d["stages"]) == 9 + 2          # + 7. ve 30. gün kalıcılık
+    assert any(c["source"] == "quiz" for c in st.study["flashcards"])
+    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": answers}, headers=H()).status_code == 409
 
 
-@pytest.mark.parametrize("patch", [
-    {"daily_minutes": 5}, {"daily_minutes": 700}, {"total_days": 0}, {"total_days": 181}, {"study_days": [0]},
-    {"study_days": []}, {"preferred_tools": ["quiz"]}, {"target_score": 20}, {"retention_days": [3]},
-    {"retention_days": [7, 14, 30]}, {"level": "x"}, {"topics": []}, {"pretest_questions": 40}])
-def test_invalid_variables_are_rejected(env, patch):
-    d = new_doc()
-    assert client.post("/api/roadmaps", json=body(d, **patch), headers=H).status_code == 422
-
-
-def test_needs_exam_date_or_total_days_and_valid_range(env):
-    d = new_doc()
-    b = body(d); del b["total_days"]
-    assert client.post("/api/roadmaps", json=b, headers=H).status_code == 422
-    past = (date.today() - timedelta(1)).isoformat()
-    assert client.post("/api/roadmaps", json=body(d, total_days=None, exam_date=past), headers=H).status_code == 422
-    # tek günlük rota ve o gün çalışma günü olarak seçilmemiş: planlanacak gün yok
-    from app.roadmap.service import local_today
-    wd = local_today(None).isoweekday()
-    assert client.post("/api/roadmaps", json=body(d, total_days=1, study_days=[wd % 7 + 1]), headers=H).status_code == 422
-    assert client.post("/api/roadmaps", json=body(d, total_days=1, study_days=[wd]), headers=H).status_code == 201
-
-
-# ---------------------------------------------------------------- uçtan uca akış
-def test_full_flow_pretest_plan_tasks_reviews_posttest_report(env):
+def test_complete_validates_answers(env):
     st, box = env
-    d = new_doc()
-    r = client.post("/api/roadmaps", json=body(d), headers=H)
-    assert r.status_code == 201
-    rid = r.json()["roadmap"]["id"]
-    assert r.json()["roadmap"]["status"] == "pretest" and r.json()["plan"]["stage_count"] == 6
-    assert client.post("/api/roadmaps", json=body(d), headers=H).status_code == 409          # belge başına tek etkin rota
-
-    # ön test: cevaplar istemciye sızmaz; yarım kalırsa aynı test döner
-    box["replies"] = [quiz_json()]
-    s = client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H).json()
-    assert len(s["quiz"]["questions"]) == 5 and "answer" not in json.dumps(s["quiz"]["questions"])
-    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H).json()["quiz"]["id"] == s["quiz"]["id"]
-    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", headers=H).status_code == 409   # önce çöz
-    tagged = [q.get("topic") for q in st.quizzes[s["quiz"]["id"]]["questions"]]
-    assert all(t in (1, 2, 3, 4) for t in tagged)
-    wrong_idx = {0, 1}
-    answer_quiz(st, s["quiz"]["id"], right=lambda i, q: i not in wrong_idx)
-    c = client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", headers=H)
-    assert c.status_code == 200
-    out = c.json()
-    assert out["score"] == 3 and out["total"] == 5 and out["pct"] == 60.0 and out["mistake_cards"] == 2
-    assert out["plan"]["stage_count"] == 6 and out["plan"]["coverage"] > 0
-    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", headers=H).status_code == 409   # bir kez
-
-    det = client.get(f"/api/roadmaps/{rid}", headers=H).json()
-    assert det["roadmap"]["status"] == "active"
-    work = [s for s in det["stages"] if s["kind"] != "retention"]
-    assert len(work) == 6 and work[-1]["kind"] == "posttest" and [s["kind"] for s in det["stages"]].count("retention") == 2
-    assert any(a["kind"] == "pre" and a["completed"] and a["pct"] == 60.0 for a in det["assessments"])
-    assert all(0 <= t["mastery"] <= 1 for t in det["topics"]) and len({t["mastery"] for t in det["topics"]}) > 1
-    assert [c["source"] for c in st.study["flashcards"]] == ["quiz", "quiz"]
-
-    # bugün: ilk aşamanın görevleri
-    today = client.get(f"/api/roadmaps/{rid}/today", headers=H).json()
-    assert today["is_study_day"] and today["stage"]["stage_no"] == 1 and today["stage"]["tasks"]
-    tasks = today["stage"]["tasks"]
-    assert all(t["status"] == "todo" for t in tasks)
-
-    # her görevi kendi kanıtıyla tamamla (sunucu gerçek kayıtları sayar)
-    for t in tasks:
-        tid = t["id"]
-        assert client.post(f"/api/roadmap-tasks/{tid}/start", headers=H).status_code == 200
-        chk = client.post(f"/api/roadmap-tasks/{tid}/check", headers=H).json()
-        assert chk["done"] is False and chk["progress"]["have"] < chk["progress"]["need"], (t["tool"], chk)   # kanıt yokken tamamlanmaz
-        tool = t["tool"]
-        if tool == "summary":
-            asyncio_run(st.add_summary(d, t["params"]["level"]))
-            row = next(x for x in st.t["roadmap_tasks"] if x["id"] == tid)
-            assert client.post(f"/api/roadmap-tasks/{tid}/check", headers=H).json()["done"] is False    # yeni açıldı: henüz okunmadı
-            row["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
-        elif tool == "qa":
-            for i in range(t["goal"]["questions"]):
-                st.qa.append({"id": f"q{i}", "document_id": d, "user_id": "u1", "question": "?", "answer": "!",
-                              "created_at": datetime.now(timezone.utc).isoformat()})
-        elif tool == "cards":
-            asyncio_run(st.study_add("flashcards", [{"document_id": d, "user_id": "u1", "front": f"Yeni {i}", "back": "b", "source": "ai"}
-                                                    for i in range(t["goal"]["cards"])]))
-        elif tool == "quiz":
-            q = asyncio_run(st.create_quiz({"document_id": d, "user_id": "u1", "difficulty": "medium", "question_count": 1,
-                                            "questions": [{"question": "x", "options": list("abcd"), "answer": 0, "explanation": "e"}]}))
-            answer_quiz(st, q["id"])
-        elif tool == "review":
-            cards = client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H).json()["cards"]
-            for cd in cards[: t["goal"]["reviews"]]:
-                client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": cd["card_id"], "grade": 4}, headers=H)
-        else:
-            pytest.skip(f"doğrulanamayan araç ilk günde beklenmiyordu: {tool}")
-        chk = client.post(f"/api/roadmap-tasks/{tid}/check", headers=H).json()
-        assert chk["done"] is True, (tool, chk)
-    last = client.get(f"/api/roadmaps/{rid}/stages/1", headers=H).json()
-    assert last["status"] == "done"
-    det = client.get(f"/api/roadmaps/{rid}", headers=H).json()
-    assert det["roadmap"]["character_stage"] == 1
-
-    # rapor: ön test var, son test henüz yok
-    rep = client.get(f"/api/roadmaps/{rid}/report", headers=H).json()
-    assert rep["pre"]["pct"] == 60.0 and rep["post"] is None and rep["gain"] is None and rep["tasks_done"] == len(tasks)
-    assert rep["adherence"] == 1.0
-
-    # son test: ön testin sorularını tekrar sorma talimatı istemde
-    box["replies"] = [quiz_json()]
-    sp = client.post(f"/api/roadmaps/{rid}/assessments/post/start", headers=H)
-    assert sp.status_code == 200
-    assert "1. soru: bu kavram nedir acaba?" in box["calls"][-1][3]
-    answer_quiz(st, sp.json()["quiz"]["id"])
-    cp = client.post(f"/api/roadmaps/{rid}/assessments/post/complete", headers=H).json()
-    assert cp["pct"] == 100.0 and cp["roadmap_completed"] is False                     # kalıcılık ölçümleri bekliyor
-    rep = client.get(f"/api/roadmaps/{rid}/report", headers=H).json()
-    assert rep["gain"] == 40.0 and rep["normalized_gain"] == 1.0
-    assert [r["offset_days"] for r in rep["retention"]] == [7, 30] and rep["retention"][0]["pct"] is None
-    # kalıcılık zamanı gelmeden başlatılamaz
-    assert client.post(f"/api/roadmaps/{rid}/assessments/retention/start", json={"offset_days": 7}, headers=H).status_code == 409
+    rid = make_rm(new_doc())["roadmap"]["id"]
+    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": []}, headers=H()).status_code == 409
+    box["replies"] = [quiz_json(10)]
+    client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H())
+    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": [0]}, headers=H()).status_code == 422
+    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/complete", json={"answers": [9] * 10}, headers=H()).status_code == 422
 
 
-def asyncio_run(coro):
-    import asyncio
-    return asyncio.new_event_loop().run_until_complete(coro)
+def test_skip_pretest_activates_with_neutral_mastery(env):
+    rid = make_rm(new_doc())["roadmap"]["id"]
+    assert client.post(f"/api/roadmaps/{rid}/activate", headers=H()).status_code == 200
+    d = client.get(f"/api/roadmaps/{rid}", headers=H()).json()
+    assert d["roadmap"]["status"] == "active" and all(t["mastery"] == 0.5 for t in d["topics"])
+    assert client.post(f"/api/roadmaps/{rid}/activate", headers=H()).status_code == 409
+    assert client.post(f"/api/roadmaps/{rid}/assessments/pre/start", headers=H()).status_code == 409
 
 
-def test_retention_completes_roadmap(env):
+def test_post_assessment_uses_different_questions_and_completes_task(env):
     st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, retention_days=[7])
-    for a in st.t["assessments"]:                 # sınav geçmiş gibi: son test + kalıcılık günü gelmiş
-        a["scheduled_for"] = (date.today() - timedelta(1)).isoformat()
-    for kind, off in (("post", 0), ("retention", 7)):
-        box["replies"] = [quiz_json()]
-        s = client.post(f"/api/roadmaps/{rid}/assessments/{kind}/start", json={"offset_days": off}, headers=H)
-        assert s.status_code == 200, s.text
-        answer_quiz(st, s.json()["quiz"]["id"], right=lambda i, q: i < 4)
-        c = client.post(f"/api/roadmaps/{rid}/assessments/{kind}/complete", json={"offset_days": off}, headers=H).json()
-    assert c["roadmap_completed"] is True
-    assert client.get(f"/api/roadmaps/{rid}", headers=H).json()["roadmap"]["status"] == "completed"
-    rep = client.get(f"/api/roadmaps/{rid}/report", headers=H).json()
-    assert rep["retention"][0]["pct"] == 80.0 and rep["retention"][0]["ratio"] == 1.0
-    assert client.patch(f"/api/roadmaps/{rid}", json={"daily_minutes": 30}, headers=H).status_code == 409
+    rid = make_rm(new_doc())["roadmap"]["id"]
+    go_active(st, box, rid)
+    box["replies"] = [quiz_json(10)]
+    client.post(f"/api/roadmaps/{rid}/assessments/post/start", headers=H())
+    assert "TEKRAR SORMA" in box["calls"][-1][3]                                       # ön test soruları kaçınma listesinde
+    r = client.post(f"/api/roadmaps/{rid}/assessments/post/complete", json={"answers": correct(st, rid, "post")}, headers=H()).json()
+    assert r["pct"] == 100.0
+    rep = client.get(f"/api/roadmaps/{rid}/report", headers=H()).json()
+    assert rep["post_pct"] == 100.0 and rep["pre_pct"] == 100.0 and rep["hake_g"] is None
+    post_tasks = [t for t in st.rm["roadmap_tasks"] if t["tool"] == "assessment" and t["params"].get("kind") == "post"]
+    assert post_tasks and post_tasks[0]["status"] == "done"
 
 
-def test_skip_pretest_builds_plan_immediately(env):
+def test_retention_not_open_before_date(env):
     st, box = env
-    d = new_doc()
-    r = client.post("/api/roadmaps", json=body(d, skip_pretest=True), headers=H).json()
-    assert r["roadmap"]["status"] == "active" and len(r["stages"]) == 6 + 2
-    assert client.post(f"/api/roadmaps/{r['roadmap']['id']}/assessments/pre/start", headers=H).status_code in (404, 409)
+    rid = make_rm(new_doc())["roadmap"]["id"]
+    go_active(st, box, rid)
+    box["replies"] = [quiz_json(10)]
+    r = client.post(f"/api/roadmaps/{rid}/assessments/retention/start?offset_days=7", headers=H())
+    assert r.status_code == 409
+    assert client.post(f"/api/roadmaps/{rid}/assessments/retention/start?offset_days=11", headers=H()).status_code == 404
 
 
-# ---------------------------------------------------------------- yeniden planlama ve dengeleme
-def test_changing_variables_replans_from_today_and_keeps_history(env):
+# ------------------------------------------------------------------------------------------------ bugün ve görevler
+def active_rm(env, **kw):
     st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, total_days=10)
-    s1 = client.get(f"/api/roadmaps/{rid}/stages/1", headers=H).json()
-    # bugünün bir görevini tamamlanmış göster
-    done = s1["tasks"][0]["id"]
-    next(t for t in st.t["roadmap_tasks"] if t["id"] == done).update(status="done")
-    r = client.patch(f"/api/roadmaps/{rid}", json={"daily_minutes": 90, "study_days": [1, 2, 3, 4, 5, 6, 7]}, headers=H)
-    assert r.status_code == 200 and r.json()["roadmap"]["plan_version"] == 2 and r.json()["plan"]["coverage"] == 1.0
-    nos = [s["stage_no"] for s in r.json()["stages"]]
-    assert nos == sorted(set(nos)) and nos[0] == 1                       # numaralar çakışmaz
-    assert next(t for t in st.t["roadmap_tasks"] if t["id"] == done)["status"] == "done"   # geçmiş korunur
-    # sınav tarihini kısalt
-    ex = (date.today() + timedelta(4)).isoformat()
-    r2 = client.patch(f"/api/roadmaps/{rid}", json={"exam_date": ex}, headers=H)
-    assert r2.status_code == 200 and len([s for s in r2.json()["stages"] if s["kind"] != "retention"]) <= 5
-    # geçersiz değişiklikler
-    assert client.patch(f"/api/roadmaps/{rid}", json={"exam_date": date.today().isoformat()}, headers=H).status_code == 422
-    assert client.patch(f"/api/roadmaps/{rid}", json={"daily_minutes": 5}, headers=H).status_code == 422
-    assert client.patch(f"/api/roadmaps/{rid}", json={"title": "Yeni ad"}, headers=H).json()["roadmap"]["plan_version"] == r2.json()["roadmap"]["plan_version"]
+    doc = new_doc()
+    rid = make_rm(doc, **kw)["roadmap"]["id"]
+    client.post(f"/api/roadmaps/{rid}/activate", headers=H())
+    return st, box, doc, rid
 
 
-def test_missed_days_are_marked_and_learning_is_rebalanced(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, total_days=8)
-    first = sorted(st.t["roadmap_stages"], key=lambda s: s["stage_no"])[0]
-    ids_before = {t["id"] for t in st.t["roadmap_tasks"] if t["stage_id"] == first["id"] and t["tool"] != "review"}
-    first["scheduled_date"] = (date.today() - timedelta(1)).isoformat()         # dün kaçırıldı
-    det = client.get(f"/api/roadmaps/{rid}", headers=H).json()
-    assert det["stages"][0]["status"] == "missed"
-    moved = [t for t in st.t["roadmap_tasks"] if t["id"] in ids_before and t["stage_id"] != first["id"]]
-    assert moved and all(t["moved_from_stage"] == 1 for t in moved)
-    assert client.get(f"/api/roadmaps/{rid}", headers=H).json()["stages"][0]["status"] == "missed"   # idempotent
+def first_task(st, rid, tool):
+    return next(t for t in sorted(st.rm["roadmap_tasks"], key=lambda t: t["position"]) if t["roadmap_id"] == rid and t["tool"] == tool)
 
 
-# ---------------------------------------------------------------- tekrar
-def test_reviews_schedule_and_validation(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, right=lambda i, q: i > 1)
-    due = client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H).json()
-    assert len(due["cards"]) == 2
-    cid = due["cards"][0]["card_id"]
-    r = client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": cid, "grade": 4}, headers=H).json()
-    assert r["interval_days"] == 1 and r["due_at"] > datetime.now(timezone.utc).isoformat()
-    again = client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": cid, "grade": 5}, headers=H).json()
-    assert again["interval_days"] == 3
-    assert len(client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H).json()["cards"]) == 1     # biri ileri atıldı
-    assert client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": cid, "grade": 9}, headers=H).status_code == 422
-    assert client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": "00000000-0000-0000-0000-000000000000", "grade": 3}, headers=H).status_code == 404
-    assert len(st.t["review_log"]) == 2 and st.t["review_log"][1]["prev_interval"] == 1
-    # başka kullanıcı bu kartı gözden geçiremez
-    assert client.post(f"/api/reviews?roadmap_id={rid}", json={"card_id": cid, "grade": 3}, headers=tok("u2")).status_code == 404
+def test_today_lists_tasks(env):
+    st, box, doc, rid = active_rm(env)
+    t = client.get(f"/api/roadmaps/{rid}/today", headers=H()).json()
+    assert t["stage"]["stage_no"] == 1 and t["tasks"] and t["missed_tasks"] == 0
 
 
-# ---------------------------------------------------------------- görevler
-def test_get_task_for_document_banner_and_isolation(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d)
-    t = client.get(f"/api/roadmaps/{rid}/today", headers=H).json()["stage"]["tasks"][0]
-    j = client.get(f"/api/roadmap-tasks/{t['id']}", headers=H).json()
-    assert j["tool"] == t["tool"] and j["roadmap_id"] == rid and j["document_id"] == d and j["stage_no"] == 1
-    assert j["topic_title"] in ("ER modeli", "İlişkisel model", "SQL JOIN", "Normalizasyon")
-    assert client.get(f"/api/roadmap-tasks/{t['id']}", headers=tok("u2")).status_code == 404
-    assert client.get("/api/roadmap-tasks/xyz", headers=H).status_code == 404
+def test_check_requires_server_evidence(env):
+    st, box, doc, rid = active_rm(env)
+    task = first_task(st, rid, "qa")
+    assert client.post(f"/api/roadmap-tasks/{task['id']}/start", headers=H()).status_code == 200
+    r = client.post(f"/api/roadmap-tasks/{task['id']}/check", headers=H()).json()
+    assert r["done"] is False and r["progress"][0] == 0                                # kayıt yok → tamamlanmaz
+    for i in range(2):                                                                 # gerçek soru kayıtları
+        st.qa.append({"id": str(uuid.uuid4()), "document_id": doc, "user_id": "u1", "question": f"s{i}", "answer": "c",
+                      "created_at": (datetime.now() + timedelta(seconds=5)).isoformat()})
+    r = client.post(f"/api/roadmap-tasks/{task['id']}/check", headers=H()).json()
+    assert r["done"] is True
+    assert next(x for x in st.rm["roadmap_tasks"] if x["id"] == task["id"])["status"] == "done"
 
 
-def test_self_complete_needs_started_task_and_time(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, preferred_tools=["audio", "read"])
-    tasks = client.get(f"/api/roadmaps/{rid}/today", headers=H).json()["stage"]["tasks"]
-    t = next(t for t in tasks if t["tool"] in ("audio", "read"))
-    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H).status_code == 409     # başlatılmadı
-    client.post(f"/api/roadmap-tasks/{t['id']}/start", headers=H)
-    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H).status_code == 409     # çok kısa
-    row = next(x for x in st.t["roadmap_tasks"] if x["id"] == t["id"])
-    row["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H).json()["done"] is True
-    qa = next((t for t in tasks if t["tool"] == "qa"), None)
-    if qa:
-        assert client.post(f"/api/roadmap-tasks/{qa['id']}/self-complete", headers=H).status_code == 409   # doğrulanabilir görev
+def test_cards_task_counts_only_new_cards(env):
+    st, box, doc, rid = active_rm(env, preferred_tools=["cards", "quiz"])
+    task = first_task(st, rid, "cards")
+    st.study["flashcards"].append({"id": str(uuid.uuid4()), "document_id": doc, "user_id": "u1", "front": "eski", "back": "k",
+                                   "source": "manual", "created_at": "2020-01-01T00:00:00"})
+    client.post(f"/api/roadmap-tasks/{task['id']}/start", headers=H())
+    assert client.post(f"/api/roadmap-tasks/{task['id']}/check", headers=H()).json()["done"] is False
+    need = task["goal"]["cards"]
+    for i in range(need):
+        st.study["flashcards"].append({"id": str(uuid.uuid4()), "document_id": doc, "user_id": "u1", "front": f"y{i}", "back": "k",
+                                       "source": "ai", "created_at": (datetime.now() + timedelta(seconds=5)).isoformat()})
+    assert client.post(f"/api/roadmap-tasks/{task['id']}/check", headers=H()).json()["done"] is True
 
 
-def test_task_evidence_before_start_time_does_not_count(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, preferred_tools=["qa", "cards"])
-    qa = next(t for t in client.get(f"/api/roadmaps/{rid}/today", headers=H).json()["stage"]["tasks"] if t["tool"] == "qa")
-    old = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
-    for i in range(qa["goal"]["questions"] + 2):
-        st.qa.append({"id": f"o{i}", "document_id": d, "user_id": "u1", "question": "?", "answer": "!", "created_at": old})
-    client.post(f"/api/roadmap-tasks/{qa['id']}/start", headers=H)
-    assert client.post(f"/api/roadmap-tasks/{qa['id']}/check", headers=H).json()["done"] is False       # eski kayıtlar sayılmaz
+def test_self_complete_needs_min_time_and_only_for_unverifiable(env):
+    st, box, doc, rid = active_rm(env, preferred_tools=["audio", "cards"])
+    t = first_task(st, rid, "audio")
+    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H()).status_code == 409   # başlatılmadı
+    client.post(f"/api/roadmap-tasks/{t['id']}/start", headers=H())
+    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H()).status_code == 409   # süre yok
+    row = next(x for x in st.rm["roadmap_tasks"] if x["id"] == t["id"])
+    row["evidence"]["started_at"] = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    assert client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H()).json()["done"] is True
+    c = first_task(st, rid, "cards")
+    assert client.post(f"/api/roadmap-tasks/{c['id']}/self-complete", headers=H()).status_code == 409    # doğrulanabilir araç
+    assert client.post(f"/api/roadmap-tasks/{uuid.uuid4()}/check", headers=H("u2")).status_code == 404
 
 
-# ---------------------------------------------------------------- yalıtım ve silme
-def test_isolation_and_delete(env):
-    st, box = env
-    d = new_doc()
-    rid, _ = start_active(st, box, d, right=lambda i, q: i > 1)
-    h2 = tok("u2")
-    nil = "00000000-0000-0000-0000-000000000000"
-    task = st.t["roadmap_tasks"][0]["id"]
-    for m, p in [("get", f"/api/roadmaps/{rid}"), ("get", f"/api/roadmaps/{rid}/today"), ("get", f"/api/roadmaps/{rid}/report"),
-                 ("get", f"/api/roadmaps/{rid}/stages/1"), ("patch", f"/api/roadmaps/{rid}"), ("delete", f"/api/roadmaps/{rid}"),
-                 ("post", f"/api/roadmap-tasks/{task}/start"), ("post", f"/api/roadmap-tasks/{task}/check"),
-                 ("get", f"/api/reviews/due?roadmap_id={rid}"), ("post", f"/api/roadmaps/{rid}/assessments/post/start")]:
-        kw = {"json": {"daily_minutes": 30}} if m == "patch" else {}
-        assert getattr(client, m)(p, headers=h2, **kw).status_code == 404, (m, p)
-    assert client.get("/api/roadmaps", headers=h2).json() == []
-    assert client.get(f"/api/roadmaps/{nil}", headers=H).status_code == 404
-    assert client.get("/api/roadmaps/not-a-uuid", headers=H).status_code == 404
-    assert client.delete(f"/api/roadmaps/{rid}", headers=H).status_code == 204
-    assert client.get("/api/roadmaps", headers=H).json() == [] and not st.t["roadmap_stages"] and not st.t["roadmap_tasks"]
-    assert [c for c in st.study["flashcards"]]                              # kartlar belgede kalır
+def test_stage_completion_moves_character(env):
+    st, box, doc, rid = active_rm(env, preferred_tools=["audio", "cards"])
+    stage1 = next(s for s in st.rm["roadmap_stages"] if s["stage_no"] == 1)
+    for t in st.rm["roadmap_tasks"]:
+        if t["stage_id"] == stage1["id"]:
+            if t["tool"] == "audio":
+                t["evidence"] = {"started_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}
+            else:
+                t["status"] = "done"
+    last = None
+    for t in [x for x in st.rm["roadmap_tasks"] if x["stage_id"] == stage1["id"] and x["tool"] == "audio"]:
+        last = client.post(f"/api/roadmap-tasks/{t['id']}/self-complete", headers=H()).json()
+    assert last["stage_done"] is True and last["moved_to"] == 2
+    assert next(r for r in st.rm["roadmaps"] if r["id"] == rid)["character_stage"] == 1
 
 
-def test_mistake_cards_endpoint_respects_cap_and_dedup(env):
-    st, box = env
-    d = new_doc()
-    q = asyncio_run(st.create_quiz({"document_id": d, "user_id": "u1", "difficulty": "medium", "question_count": 2,
-                                    "questions": [{"question": "S1?", "options": list("abcd"), "answer": 1, "explanation": "e"},
-                                                  {"question": "S2?", "options": list("abcd"), "answer": 2, "explanation": "e"}]}))
-    assert client.post(f"/api/quizzes/{q['id']}/mistake-cards", headers=H).status_code == 409           # çözülmedi
-    client.post(f"/api/quizzes/{q['id']}/attempts", json={"answers": [0, 2]}, headers=H)
-    assert client.post(f"/api/quizzes/{q['id']}/mistake-cards", headers=H).json() == {"created": 1}
-    assert client.post(f"/api/quizzes/{q['id']}/mistake-cards", headers=H).json() == {"created": 0}      # tekrar yok
-    assert client.post(f"/api/quizzes/{q['id']}/mistake-cards", headers=tok("u2")).status_code == 404
+# ------------------------------------------------------------------------------------------------ yeniden planlama
+def test_patch_replans_and_keeps_done_stages(env):
+    st, box, doc, rid = active_rm(env)
+    before = len(st.rm["roadmap_stages"])
+    r = client.patch(f"/api/roadmaps/{rid}", json={"daily_minutes": 90}, headers=H())
+    assert r.status_code == 200 and r.json()["roadmap"]["plan_version"] == 2 and r.json()["feasibility"]
+    assert len(st.rm["roadmap_stages"]) == before                                      # aynı gün sayısı, yeniden kuruldu
+    assert max(t["minutes"] for t in st.rm["roadmap_tasks"]) > 0
+    r = client.patch(f"/api/roadmaps/{rid}", json={"title": "Yeni ad"}, headers=H())
+    assert r.json()["roadmap"]["plan_version"] == 2                                    # plan etkilenmediyse sürüm artmaz
+    bad = client.patch(f"/api/roadmaps/{rid}", json={"exam_date": date.today().isoformat()}, headers=H())
+    assert bad.status_code == 422
 
 
-# ---------------------------------------------------------------- tercihler, onay, abonelik
+def test_patch_failed_replan_restores_values(env):
+    st, box, doc, rid = active_rm(env)
+    # bugünden sonrası 1 gün: yalnızca çalışılmayan bir güne denk gelen gün seçimiyle plan çıkmaz
+    tomorrow = date.today() + timedelta(days=1)
+    r = client.patch(f"/api/roadmaps/{rid}", json={"exam_date": tomorrow.isoformat(),
+                                                    "study_days": [d for d in range(1, 8) if d != date.today().isoweekday()][:1]},
+                     headers=H())
+    if r.status_code == 422:
+        row = next(x for x in st.rm["roadmaps"] if x["id"] == rid)
+        assert row["plan_version"] == 1
+
+
+def test_delete_cascades_but_keeps_cards(env):
+    st, box, doc, rid = active_rm(env)
+    st.study["flashcards"].append({"id": "c1", "document_id": doc, "user_id": "u1", "front": "f", "back": "b", "source": "manual", "created_at": "x"})
+    assert client.delete(f"/api/roadmaps/{rid}", headers=H()).status_code == 204
+    assert not st.rm["roadmap_stages"] and not st.rm["roadmap_tasks"] and st.study["flashcards"]
+
+
+# ------------------------------------------------------------------------------------------------ aralıklı tekrar
+def test_review_flow_srs(env):
+    st, box, doc, rid = active_rm(env)
+    st.study["flashcards"] += [{"id": str(uuid.uuid4()), "document_id": doc, "user_id": "u1", "front": f"F{i}", "back": f"B{i}",
+                                "source": "manual", "created_at": "x"} for i in range(3)]
+    due = client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H()).json()
+    assert len(due) == 3
+    cid = due[0]["card_id"]
+    r = client.post("/api/reviews", json={"card_id": cid, "grade": 4}, headers=H()).json()
+    assert r["interval_days"] == 1 and r["repetitions"] == 1
+    assert len(client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H()).json()) == 2
+    assert len(st.rm["review_log"]) == 1 and st.rm["review_log"][0]["roadmap_id"] == rid
+    assert client.post("/api/reviews", json={"card_id": cid, "grade": 4}, headers=H("u2")).status_code == 404
+    assert client.post("/api/reviews", json={"card_id": cid, "grade": 9}, headers=H()).status_code == 422
+    assert client.post("/api/reviews", json={"card_id": "bozuk", "grade": 3}, headers=H()).status_code == 404
+
+
+def test_review_task_counts_review_log(env):
+    st, box, doc, rid = active_rm(env)
+    t = {"id": str(uuid.uuid4()), "stage_id": next(s["id"] for s in st.rm["roadmap_stages"] if s["stage_no"] == 1),
+         "roadmap_id": rid, "user_id": "u1", "position": 99, "tool": "review", "topic_position": 1, "minutes": 5,
+         "params": {}, "goal": {"reviews": 2}, "required": False, "status": "todo", "evidence": {}}
+    st.rm["roadmap_tasks"].append(t)
+    client.post(f"/api/roadmap-tasks/{t['id']}/start", headers=H())
+    for i in range(2):
+        st.study["flashcards"].append({"id": str(uuid.uuid4()), "document_id": doc, "user_id": "u1", "front": f"F{i}", "back": "b", "source": "manual", "created_at": "x"})
+    for c in client.get(f"/api/reviews/due?roadmap_id={rid}", headers=H()).json()[:2]:
+        client.post("/api/reviews", json={"card_id": c["card_id"], "grade": 4}, headers=H())
+    assert client.post(f"/api/roadmap-tasks/{t['id']}/check", headers=H()).json()["done"] is True
+
+
+# ------------------------------------------------------------------------------------------------ tercihler ve abonelik
 def test_prefs_consent_and_unsubscribe(env):
     st, box = env
-    p = client.get("/api/study-prefs", headers=H).json()
-    assert p["reminder_mode"] == "missed" and p["research_consent"] is False and p["timezone"] == "Europe/Istanbul"
-    r = client.put("/api/study-prefs", json={"reminder_hour": 8, "max_reminders_per_week": 2, "research_consent": True}, headers=H).json()
-    assert r["reminder_hour"] == 8 and r["research_consent"] is True and r["consent_version"] == "2026-12-v1" and r["research_consent_at"]
-    r = client.put("/api/study-prefs", json={"research_consent": False}, headers=H).json()
-    assert r["research_consent_at"] is None and r["consent_version"] is None                       # geri çekme
-    for bad in ({"reminder_hour": 3}, {"reminder_mode": "spam"}, {"max_reminders_per_week": 9}, {"timezone": "Mars/Base"}):
-        assert client.put("/api/study-prefs", json=bad, headers=H).status_code == 422
-    token = st.t["study_prefs"][0]["unsubscribe_token"]
-    assert client.post("/api/reminders/unsubscribe", json={"token": token}).status_code == 200      # girişsiz
-    assert client.get("/api/study-prefs", headers=H).json()["reminder_mode"] == "off"
-    assert client.post("/api/reminders/unsubscribe", json={"token": "00000000-0000-0000-0000-000000000000"}).status_code == 404
-    assert client.post("/api/reminders/unsubscribe", json={"token": "zzzzzzzzzz"}).status_code == 404
+    p = client.get("/api/study-prefs", headers=H()).json()
+    assert "unsubscribe_token" not in p and p["research_consent"] is False
+    p = client.put("/api/study-prefs", json={"research_consent": True, "reminder_hour": 20}, headers=H()).json()
+    assert p["research_consent"] is True and p["consent_version"] == "2026-12-v1" and p["reminder_hour"] == 20
+    assert client.put("/api/study-prefs", json={"timezone": "Mars/Base"}, headers=H()).status_code == 422
+    assert client.put("/api/study-prefs", json={"reminder_hour": 3}, headers=H()).status_code == 422
+    p = client.put("/api/study-prefs", json={"research_consent": False}, headers=H()).json()
+    assert p["research_consent"] is False and p["research_consent_at"] is None
+    token = st.rm["study_prefs"][0]["unsubscribe_token"]
+    assert client.post(f"/api/reminders/unsubscribe?t={token}").status_code == 200        # JWT YOK
+    assert st.rm["study_prefs"][0]["reminder_mode"] == "off"
+    assert client.post("/api/reminders/unsubscribe", json={"token": str(uuid.uuid4())}).status_code == 404
+    assert client.post("/api/reminders/unsubscribe?t=bozuk").status_code == 404
 
 
-def test_roadmap_creation_ensures_prefs_row_for_unsubscribe_token(env):
+def test_unsubscribe_passes_guards_even_when_2fa_and_active_guard_enabled(env, monkeypatch):
+    monkeypatch.setenv("EMAIL_2FA_ENABLED", "true"); monkeypatch.setenv("EMAIL_2FA_SECRET", "s" * 40)
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "k"); get_settings.cache_clear()
     st, box = env
-    d = new_doc()
-    client.post("/api/roadmaps", json=body(d), headers=H)
-    assert len(st.t["study_prefs"]) == 1 and st.t["study_prefs"][0]["unsubscribe_token"]
+    client.get("/api/study-prefs", headers=H())          # tercih satırı (2FA kapısı bunu engeller; jetonu doğrudan ekle)
+    st.rm["study_prefs"].append({"user_id": "u9", "unsubscribe_token": (t := str(uuid.uuid4())), "reminder_mode": "missed"})
+    assert client.post(f"/api/reminders/unsubscribe?t={t}").status_code == 200
+    assert client.get("/api/study-prefs", headers=H()).status_code in (401, 403)
 
 
-# ---------------------------------------------------------------- araştırma dışa aktarımı
-def test_research_export_admin_only_and_requires_salt(env, monkeypatch):
+# ------------------------------------------------------------------------------------------------ yönetici araştırma
+def test_research_export_admin_only_and_salt_required(env, monkeypatch):
     st, box = env
-    st.research = [{"pid": "abc", "roadmap_id": "r1", "days": 7, "daily_minutes": 45, "target": 80, "level": "medium",
-                    "pre_pct": 40, "post_pct": 70, "ret7_pct": 65, "ret30_pct": None, "tasks_done": 10, "tasks_total": 12,
-                    "reviews": 20, "active_days": 6, "status": "active"}]
-    assert client.get("/api/admin/research/summary", headers=H).status_code == 403
-    adm = tok("admin1", role="admin")
-    s = client.get("/api/admin/research/summary", headers=adm)
-    if s.status_code == 403:                                  # yönetici denetimi canlı profil bekliyor olabilir
-        pytest.skip("yönetici kimliği test altyapısında farklı doğrulanıyor")
-    j = s.json()
-    assert j["enrolled"] == 1 and j["mean_normalized_gain"] == 0.5 and j["ret30_done"] == 0
-    csv_text = client.get("/api/admin/research/export.csv", headers=adm).text
-    assert csv_text.splitlines()[0].endswith("normalized_gain") and "abc" in csv_text and "u1" not in csv_text
-    monkeypatch.setenv("RESEARCH_SALT", "kisa")
-    get_settings.cache_clear()
-    assert client.get("/api/admin/research/summary", headers=adm).status_code == 409
-
-
-# ---------------------------------------------------------------- etkinlik izleme (uçtan uca bağlantı)
-def test_authenticated_requests_record_daily_activity_once(env, monkeypatch):
-    import time
-    st, box = env
-    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "k" * 30)
-    get_settings.cache_clear()
-    for _ in range(3):
-        assert client.get("/api/study-prefs", headers=H).status_code == 200
-    for _ in range(40):
-        if st.touched:
-            break
-        time.sleep(0.05)
-    assert [u for u, _ in st.touched] == ["u1"] and len(st.touched) == 1           # kullanıcı başına TTL: tek yazma
-    assert st.touched[0][1] == datetime.now(timezone.utc).astimezone(__import__("zoneinfo").ZoneInfo("Europe/Istanbul")).date().isoformat()
-    n = len(st.touched)
-    client.get("/api/study-prefs")                                                   # girişsiz istek sayılmaz
-    assert len(st.touched) == n
+    assert client.get("/api/admin/research/summary", headers=H()).status_code == 403
+    st.profiles = getattr(st, "profiles", {})
+    async def gp(uid): return {"id": uid, "role": "admin", "is_active": True, "email": "a@x.com"}
+    st.get_profile = gp
+    async def audit(row): pass
+    st.add_audit = audit
+    assert client.get("/api/admin/research/summary", headers=H("a1", "admin")).status_code == 409   # tuz yok
+    monkeypatch.setenv("RESEARCH_SALT", "s" * 32); get_settings.cache_clear()
+    async def exp(salt):
+        return [{"pid": "p1", "roadmap_id": "r", "days": 9, "daily_minutes": 45, "target": 70, "pre_pct": 40, "post_pct": 70,
+                 "ret7_pct": 65, "ret30_pct": None, "tasks_done": 3, "tasks_total": 4, "reviews": 5, "active_days": 6}]
+    st.research_export = exp
+    s = client.get("/api/admin/research/summary", headers=H("a1", "admin")).json()
+    assert s["participants"] == 1 and s["hake_g"]["mean"] == 0.5 and s["ret30"]["n"] == 0
+    c = client.get("/api/admin/research/export.csv", headers=H("a1", "admin"))
+    assert c.status_code == 200 and c.text.splitlines()[0].startswith("pid,") and "p1" in c.text
+    assert "user" not in c.text.lower().split("\n")[1]

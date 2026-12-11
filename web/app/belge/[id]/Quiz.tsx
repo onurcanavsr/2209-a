@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, hataMesaji } from "@/lib/api";
+import { rotaIlerleme } from "@/lib/rota/api";
 import { soruNoBul, testIstegi } from "@/lib/ses/komutlar";
 import { onayIste, sesDuyur } from "@/lib/ses/kayit";
 import { istekAl } from "@/lib/ses/bolumGecis";
@@ -104,6 +105,7 @@ export default function Quiz({ docId }: { docId: string }) {
       if (!r.ok) { setHata(await hataMesaji(r, tl("Sonuç hesaplanamadı."))); setCalisiyor(false); return; }
       const s: Sonuc = await r.json();
       setSonuc(s);
+      rotaIlerleme();
       if (sesli) sesDuyur(sonucMetni(s));
       else setTimeout(() => sonucBaslik.current?.focus(), 50);
       const d = await apiFetch(`/api/quizzes/${test.id}/attempts`);

@@ -14,8 +14,6 @@ import { useBelgeBilgi } from "../../components/BelgeBaglam";
 import { useLang } from "@/lib/i18n/client";
 import { sayiYaz, type Lang } from "@/lib/i18n/core";
 import Ozetleme from "./Ozetleme";
-import RotaGorevSeridi from "../../components/RotaGorevSeridi";
-import { ROTA_ACIK } from "@/lib/rota/bayrak";
 import Oynatici from "./Oynatici";
 import SoruCevap from "./SoruCevap";
 import Quiz from "./Quiz";
@@ -25,6 +23,8 @@ import YerImleri from "./YerImleri";
 import VurguluMetin from "./VurguluMetin";
 import SayfaGezgini from "./SayfaGezgini";
 import GorselKutusu from "./GorselKutusu";
+import RotaGorevSeridi from "../../components/RotaGorevSeridi";
+import { ROTA_ACIK } from "@/lib/rota/api";
 
 function boyutYazi(lang: Lang, b?: number | null) {
   if (!b) return "";
@@ -139,6 +139,7 @@ export default function BelgeDetay({ id }: { id: string }) {
         <span aria-hidden="true"> › </span>
         <span aria-current="page">{bolumAd}</span>
       </nav>
+      <RotaGorevSeridi />
       <h1 className="belge-baslik">{doc.title}</h1>
       <p className="hint" style={{ marginTop: 0 }}>
         {kindAd(doc.kind)}
@@ -149,7 +150,9 @@ export default function BelgeDetay({ id }: { id: string }) {
       <div role="status" aria-live="polite">
         {doc.status === "processing" && <p className="msg ok">{t("Belge işleniyor, bu sayfa otomatik güncellenir…")}</p>}
       </div>
-      {sp?.get("gorev") && sp?.get("rota") && <RotaGorevSeridi key={sp.get("gorev")!} gorevId={sp.get("gorev")!} />}
+      {ROTA_ACIK && doc.status === "ready" && (
+        <p><Link className="btn sec" href={`/rota/yeni?belge=${id}`}>{t("Bu belgeyle rota oluştur")}</Link></p>
+      )}
       {doc.status === "failed" && <p className="msg err" role="alert">{doc.error}</p>}
       {doc.note && doc.status === "ready" && <p className="msg warn">{doc.note}</p>}
 
@@ -164,7 +167,6 @@ export default function BelgeDetay({ id }: { id: string }) {
           {bolum === "imler" && <YerImleri docId={id} />}
         </>
       )}
-      {ROTA_ACIK && doc.status === "ready" && <p style={{ marginTop: 24 }}><Link href={`/rota/yeni?belge=${id}`}>{t("Bu belgeyle öğrenme rotası oluştur")}</Link></p>}
       <p style={{ marginTop: 24 }}><button type="button" className="btn danger" style={{ width: "auto" }} onClick={() => sil()}>{t("Belgeyi sil")}</button></p>
     </div>
   );

@@ -9,12 +9,12 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import audio_cache
-from .activity import ActivityTracker
+from .activity import ActivityMiddleware, local_date
 from .active_guard import ACTIVE_CACHE, ActiveGuard
 from .auth import decode_token
 from .config import get_settings
 from .i18n import lang_from_request, translate
-from .routers import admin, audio, documents, me, qa, quiz, roadmap, study, summaries, two_factor as two_factor_router, voice, youtube
+from .routers import admin, audio, documents, me, qa, quiz, reviews, roadmap, study, summaries, two_factor as two_factor_router, voice, youtube
 from .store import StoreError, get_store
 from .two_factor import VERIFIED_CACHE, TwoFactorGuard, validate_config
 
@@ -47,15 +47,6 @@ async def _is_active(user_id: str) -> bool | None:
     return None if p is None else bool(p.get("is_active", True))
 
 
-async def _touch_activity(user_id: str) -> None:
-    from .roadmap.service import local_today
-    await _store().rpc("touch_activity", {"p_user": user_id, "p_date": local_today(None).isoformat()})
-
-
-# Öğrenme rotası: "bugün siteye girdi mi?" bilgisi (hatırlatma e-postaları için). Bekçilerden sonra çalışır (en içte).
-app.add_middleware(ActivityTracker, decode=decode_token, touch=_touch_activity,
-                   enabled=lambda: get_settings().roadmap_enabled and bool(get_settings().supabase_service_role_key))
-
 # Devre dışı hesapları mevcut jetonlarıyla bile durdurur. CORS'tan ÖNCE eklenir ki CORS en dışta kalsın
 # (403 yanıtı da CORS başlıklarını alsın). Yalnızca yönetici anahtarı yapılandırılmışken (üretimde) çalışır.
 app.add_middleware(ActiveGuard, decode=decode_token, lookup=_is_active, cache=ACTIVE_CACHE,
@@ -74,6 +65,16 @@ async def _is_verified(session_id: str, user_id: str) -> bool:
 # ActiveGuard'dan SONRA eklenir (daha dış katman): 403 yanıtı CORS başlıklarını alır, devre dışı hesap kontrolü yine çalışır.
 app.add_middleware(TwoFactorGuard, decode=decode_token, is_verified=_is_verified, cache=VERIFIED_CACHE,
                    enabled=lambda: get_settings().email_2fa_enabled)
+
+async def _record_activity(user_id: str) -> None:
+    from datetime import datetime, timezone
+    st = _store()
+    rows = await st.rm_select("study_prefs", user_id)
+    await st.touch_activity(user_id, local_date(datetime.now(timezone.utc), rows[0].get("timezone") if rows else None))
+
+
+# Günlük etkinlik (hatırlatma ve uyum ölçümü için). Yalnızca ROADMAP_ENABLED=true iken çalışır.
+app.add_middleware(ActivityMiddleware, decode=decode_token, record=_record_activity, enabled=lambda: get_settings().roadmap_enabled)
 
 app.add_middleware(
     CORSMiddleware,
@@ -111,7 +112,8 @@ app.include_router(admin.router)
 app.include_router(voice.router)
 app.include_router(two_factor_router.router)
 app.include_router(roadmap.router)
-app.include_router(roadmap.public_router)
+app.include_router(roadmap.public_router)   # girişsiz: yalnızca abonelikten çıkma (jeton ile)
+app.include_router(reviews.router)
 
 
 @app.get("/health", include_in_schema=False)  # tek kamusal uç nokta (izleme için)

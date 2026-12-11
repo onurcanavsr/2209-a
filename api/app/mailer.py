@@ -26,8 +26,8 @@ def _send_sync(to: str, subject: str, text: str, html: str | None, headers: dict
     msg["From"] = formataddr((s.smtp_from_name, s.smtp_from))
     msg["To"] = to
     msg["Subject"] = subject
-    for k, v in (headers or {}).items():     # ör. List-Unsubscribe; satır sonu içeren değer reddedilir
-        if any(c in k + v for c in "\r\n"):
+    for k, v in (headers or {}).items():
+        if any(c in k + v for c in "\r\n"):          # başlık enjeksiyonu engeli
             raise MailError("Geçersiz başlık")
         msg[k] = v
     msg.set_content(text)

@@ -1,234 +1,245 @@
 "use client";
-import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch } from "@/lib/api";
-import { rota, type Konu, type PlanOzeti, type RotaDetayVeri } from "@/lib/rota/api";
-import { GUN_AD } from "@/lib/rota/gorev";
-import { useT } from "@/lib/i18n/client";
-import RotaTercihleri from "../RotaTercihleri";
+import { apiFetch, hataMesaji, type Belge } from "@/lib/api";
+import { useLang } from "@/lib/i18n/client";
+import { GUN_AD, SECILEBILIR_ARACLAR, ARAC_AD, type Konu, type Uygunluk } from "@/lib/rota/api";
 
-type BelgeOzet = { id: string; title: string; status: string };
-const ARACLAR: { id: string; ad: string }[] = [
-  { id: "summary", ad: "Özet" }, { id: "qa", ad: "Belgeye soru sor" }, { id: "cards", ad: "Öğrenme kartları" },
-  { id: "quiz", ad: "Pekiştirme testi" }, { id: "audio", ad: "Sesli okuma" }, { id: "read", ad: "Metni oku" },
-];
-const KALICILIK = [7, 14, 21, 30];
 const bugun = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const ekle = (iso: string, gun: number) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + gun); return d.toISOString().slice(0, 10); };
 
 export default function Sihirbaz() {
-  const t = useT();
+  const { lang, t } = useLang();
   const router = useRouter();
   const sp = useSearchParams();
-  const [adim, setAdim] = useState(1);
-  const [belgeler, setBelgeler] = useState<BelgeOzet[]>([]);
+  const [belgeler, setBelgeler] = useState<Belge[]>([]);
   const [belge, setBelge] = useState(sp?.get("belge") ?? "");
-  // Adım 1: süre ve tempo (hepsi kullanıcı seçimi; sabit süre yok)
-  const [sureTur, setSureTur] = useState<"tarih" | "gun">("gun");
-  const [sinav, setSinav] = useState("");
-  const [gun, setGun] = useState(7);
-  const [calisma, setCalisma] = useState<number[]>([1, 2, 3, 4, 5, 6, 7]);
-  const [dakika, setDakika] = useState(45);
-  // Adım 2: konular ve hedef
-  const [konular, setKonular] = useState<Konu[] | null>(null);
-  const [konuKaynak, setKonuKaynak] = useState("");
-  const [hedef, setHedef] = useState(80);
-  const [seviye, setSeviye] = useState<"easy" | "medium" | "hard">("medium");
-  // Adım 3: araçlar, ölçüm, hatırlatma
-  const [araclar, setAraclar] = useState<string[]>(["summary", "qa", "cards", "quiz"]);
-  const [onTestSoru, setOnTestSoru] = useState(10);
-  const [kalici, setKalici] = useState<number[]>([7, 30]);
-  const [onTestiAtla, setOnTestiAtla] = useState(false);
-  // durum
-  const [onizleme, setOnizleme] = useState<PlanOzeti | null>(null);
+  const [adim, setAdim] = useState(1);
   const [hata, setHata] = useState("");
-  const [yukleniyor, setYukleniyor] = useState(false);
-  const [gonderiyor, setGonderiyor] = useState(false);
-  const baslik = useRef<HTMLHeadingElement>(null);
+  const [mesgul, setMesgul] = useState(false);
+
+  // adım 1
+  const [sinav, setSinav] = useState(ekle(bugun(), 9));
+  const [gunler, setGunler] = useState<number[]>([1, 2, 3, 4, 5, 6, 7]);
+  const [dakika, setDakika] = useState(45);
+  // adım 2
+  const [konular, setKonular] = useState<Konu[] | null>(null);
+  const [hedef, setHedef] = useState(70);
+  const [seviye, setSeviye] = useState<"easy" | "medium" | "hard">("medium");
+  // adım 3
+  const [araclar, setAraclar] = useState<string[]>(["summary", "qa", "cards", "quiz"]);
+  const [onTest, setOnTest] = useState(15);
+  const [kalici, setKalici] = useState<number[]>([7, 30]);
+  const [hatirlat, setHatirlat] = useState<"off" | "missed" | "daily">("missed");
+  const [saat, setSaat] = useState(19);
+  const [haftalik, setHaftalik] = useState(3);
+  const [onay, setOnay] = useState(false);
+  // sonuç
+  const [sonuc, setSonuc] = useState<{ id: string; uyg: Uygunluk } | null>(null);
 
   useEffect(() => {
     (async () => {
       try {
         const r = await apiFetch("/api/documents");
-        if (r.ok) setBelgeler(((await r.json()) as BelgeOzet[]).filter((b) => b.status === "ready"));
+        if (r.ok) setBelgeler((await r.json()).filter((b: Belge) => b.status === "ready"));
       } catch {}
     })();
   }, []);
-  useEffect(() => { baslik.current?.focus(); }, [adim]);
 
-  const sureGecerli = sureTur === "gun" ? gun >= 1 && gun <= 180 : !!sinav && sinav > bugun();
-  const govde = useMemo(() => ({
-    ...(sureTur === "gun" ? { total_days: gun } : { exam_date: sinav }),
-    study_days: calisma, daily_minutes: dakika, target_score: hedef, level: seviye, preferred_tools: araclar,
-    pretest_questions: onTestSoru, retention_days: kalici,
-    topics: (konular ?? [{ position: 1, title: "-" } as Konu]).map((k) => ({ title: k.title, summary: k.summary ?? "", page_from: k.page_from ?? null, page_to: k.page_to ?? null, weight: k.weight ?? null, is_focus: !!k.is_focus })),
-  }), [sureTur, gun, sinav, calisma, dakika, hedef, seviye, araclar, onTestSoru, kalici, konular]);
+  const gunSayisi = useMemo(() => {
+    let n = 0; const b = bugun();
+    for (let d = b; d < sinav; d = ekle(d, 1)) if (gunler.includes(((new Date(d + "T12:00:00").getDay() + 6) % 7) + 1)) n++;
+    return n;
+  }, [sinav, gunler]);
+  const toplamDk = gunSayisi * dakika;
 
-  // Canlı önizleme: değişkenler değiştikçe (kısa bekleme ile) plan özeti
-  useEffect(() => {
-    if (!sureGecerli || calisma.length === 0 || araclar.length < 2) { setOnizleme(null); return; }
-    const h = setTimeout(async () => {
-      const r = await rota<PlanOzeti>("/api/roadmaps/preview", t("Plan önizlemesi alınamadı."), { body: govde });
-      if (r.ok) { setOnizleme(r.veri); setHata(""); } else { setOnizleme(null); setHata(r.hata); }
-    }, 400);
-    return () => clearTimeout(h);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [govde, sureGecerli]);
+  const sinavGecerli = sinav > bugun() && sinav <= ekle(bugun(), 180);
+  const toggle = <T,>(l: T[], v: T, set: (x: T[]) => void) => set(l.includes(v) ? l.filter((x) => x !== v) : [...l, v].sort() as T[]);
 
-  async function konulariGetir(yeniden = false) {
-    if (!belge) return;
-    setYukleniyor(true); setHata("");
-    const r = await rota<{ topics: Konu[]; source: string }>("/api/roadmaps/topics-preview", t("Konular çıkarılamadı."), { body: { document_id: belge, regenerate: yeniden } });
-    if (r.ok) { setKonular(r.veri.topics); setKonuKaynak(r.veri.source); } else setHata(r.hata);
-    setYukleniyor(false);
+  async function konulariCikar() {
+    setHata(""); setMesgul(true);
+    try {
+      const r = await apiFetch("/api/roadmaps/topics-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ document_id: belge }) });
+      if (!r.ok) setHata(await hataMesaji(r, t("Konular çıkarılamadı.")));
+      else setKonular(((await r.json()).topics as Konu[]).map((k) => ({ ...k, is_focus: false })));
+    } catch { setHata(t("Sunucuya ulaşılamadı.")); }
+    setMesgul(false);
   }
 
-  function ileri() {
+  async function ileri() {
     setHata("");
     if (adim === 1) {
-      if (!belge) return setHata(t("Önce bir belge seç."));
-      if (!sureGecerli) return setHata(t("Geçerli bir süre ya da gelecekte bir sınav tarihi seç."));
-      if (calisma.length === 0) return setHata(t("En az bir çalışma günü seç."));
+      if (!belge) return setHata(t("Önce bir belge seçin."));
+      if (!sinavGecerli) return setHata(t("Sınav tarihi bugünden sonra ve en çok 180 gün içinde olmalı."));
+      if (!gunler.length) return setHata(t("En az bir çalışma günü seçin."));
+      if (dakika < 10 || dakika > 600) return setHata(t("Günlük süre 10-600 dakika olmalı."));
       setAdim(2);
-      if (!konular) void konulariGetir();
+      if (!konular) await konulariCikar();
     } else if (adim === 2) {
-      if (!konular || konular.length === 0) return setHata(t("En az bir konu gerekli."));
+      if (!konular?.length) return setHata(t("Konu listesi boş."));
       setAdim(3);
+    } else if (adim === 3) {
+      if (araclar.length < 2) return setHata(t("En az iki araç seçin."));
+      await olustur();
     }
   }
 
   async function olustur() {
-    if (gonderiyor) return;
-    if (araclar.length < 2) return setHata(t("En az iki araç seç."));
-    setGonderiyor(true); setHata("");
-    const r = await rota<RotaDetayVeri>("/api/roadmaps", t("Rota oluşturulamadı."), { body: { ...govde, document_id: belge, skip_pretest: onTestiAtla } });
-    if (r.ok) router.push(`/rota/${r.veri.roadmap.id}${onTestiAtla ? "" : "?olcum=pre"}`);
-    else { setHata(r.hata); setGonderiyor(false); }
+    setMesgul(true);
+    try {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      await apiFetch("/api/study-prefs", { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timezone: tz, lang, reminder_mode: hatirlat, reminder_hour: saat, max_reminders_per_week: haftalik, research_consent: onay }) });
+      const r = await apiFetch("/api/roadmaps", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+        document_id: belge, exam_date: sinav, study_days: gunler, daily_minutes: dakika, target_score: hedef, level: seviye,
+        preferred_tools: araclar, pretest_questions: onTest, retention_days: kalici,
+        topics: konular!.map((k) => ({ title: k.title, summary: k.summary, page_from: k.page_from, page_to: k.page_to, weight: k.weight, is_focus: !!k.is_focus, prereq_positions: k.prereq_positions })) }) });
+      if (!r.ok) setHata(await hataMesaji(r, t("Rota oluşturulamadı.")));
+      else { const j = await r.json(); setSonuc({ id: j.roadmap.id, uyg: j.feasibility }); }
+    } catch { setHata(t("Sunucuya ulaşılamadı.")); }
+    setMesgul(false);
   }
 
-  const topla = (a: number[], v: number) => (a.includes(v) ? a.filter((x) => x !== v) : [...a, v].sort((x, y) => x - y));
-  const araToggle = (id: string) => setAraclar((a) => (a.includes(id) ? a.filter((x) => x !== id) : [...a, id]));
-  const kaliciToggle = (d: number) => setKalici((a) => (a.includes(d) ? a.filter((x) => x !== d) : a.length >= 2 ? a : [...a, d].sort((x, y) => x - y)));
-  const toplamDk = onizleme?.total_minutes ?? 0;
+  async function atla() {
+    if (!sonuc) return;
+    setMesgul(true);
+    const r = await apiFetch(`/api/roadmaps/${sonuc.id}/activate`, { method: "POST" });
+    if (r.ok) router.push(`/rota/${sonuc.id}`); else { setHata(await hataMesaji(r, t("Rota başlatılamadı."))); setMesgul(false); }
+  }
+
+  if (sonuc) {
+    const u = sonuc.uyg, yetmiyor = u.coverage < 0.999;
+    return (
+      <div className="prose">
+        <h1>{t("Rota hazır")}</h1>
+        <div className="card">
+          <p>{t("Toplam {gun} çalışma günü × {dk} dk = {toplam} dk.", { gun: u.study_days, dk: u.daily_minutes, toplam: u.study_days * u.daily_minutes })}</p>
+          {yetmiyor ? (
+            <p className="msg warn" role="status">
+              {t("Hedefe ulaşmak için günde yaklaşık {oneri} dk gerekir; {dk} dk ile tahmini kapsama %{kap}. Günlük süreyi artırabilir ya da sınav tarihini uzatabilirsin; istersen böyle devam et.",
+                { oneri: u.recommended_minutes, dk: u.daily_minutes, kap: Math.round(u.coverage * 100) })}
+            </p>
+          ) : <p className="msg ok" role="status">{t("Süre yeterli görünüyor: tüm konular planlanabilir.")}</p>}
+        </div>
+        {hata && <p className="msg err" role="alert">{hata}</p>}
+        <p style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 20 }}>
+          <button type="button" className="btn" style={{ width: "auto", margin: 0 }} onClick={() => router.push(`/rota/${sonuc.id}?olcum=pre`)}>{t("Ön testi çöz")}</button>
+          <button type="button" className="btn sec" disabled={mesgul} onClick={atla}>{t("Ön testi atla")}</button>
+        </p>
+        <p className="hint">{t("Ön testi atlarsan tüm konular orta düzey sayılır ve rapora ön test olmadan girer.")}</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="prose rota-sihirbaz">
-      <p className="kirinti"><Link href="/rota">{t("Öğrenme Rotası")}</Link> <span aria-hidden="true">›</span> {t("Yeni rota")}</p>
-      <h1 ref={baslik} tabIndex={-1}>{t("Adım {a} / 3", { a: adim })}: {adim === 1 ? t("Süre ve tempo") : adim === 2 ? t("Konular ve hedef") : t("Araçlar ve hatırlatma")}</h1>
+    <div className="prose">
+      <h1>{t("Yeni öğrenme rotası")}</h1>
+      <p className="hint" aria-live="polite">{t("Adım {a} / 3", { a: adim })}</p>
+      {hata && <p className="msg err" role="alert">{hata}</p>}
 
       {adim === 1 && (
         <div className="card">
+          <h2 style={{ marginTop: 0 }}>{t("Süre ve tempo")}</h2>
           <label htmlFor="r-belge">{t("Belge")}</label>
           <select id="r-belge" value={belge} onChange={(e) => { setBelge(e.target.value); setKonular(null); }}>
-            <option value="">{t("Bir belge seç")}</option>
+            <option value="">{t("Belge seçin")}</option>
             {belgeler.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
           </select>
-          {belgeler.length === 0 && <p className="hint">{t("Hazır belge yok. Önce Çalışma Alanı'ndan bir belge yükle.")}</p>}
-
-          <fieldset className="rota-alan">
-            <legend>{t("Süreyi nasıl belirleyeceksin?")}</legend>
-            <label className="check"><input type="radio" name="sure" checked={sureTur === "gun"} onChange={() => setSureTur("gun")} />{t("Kaç gün çalışacağımı yazacağım")}</label>
-            <label className="check"><input type="radio" name="sure" checked={sureTur === "tarih"} onChange={() => setSureTur("tarih")} />{t("Sınav tarihini seçeceğim")}</label>
+          <label htmlFor="r-sinav">{t("Sınav tarihi")}</label>
+          <input id="r-sinav" type="date" min={ekle(bugun(), 1)} max={ekle(bugun(), 180)} value={sinav} onChange={(e) => setSinav(e.target.value)} />
+          <fieldset style={{ border: 0, padding: 0, margin: "14px 0 0" }}>
+            <legend style={{ fontWeight: 700 }}>{t("Çalışma günleri")}</legend>
+            {GUN_AD.map((g, i) => (
+              <label key={g} style={{ display: "inline-flex", gap: 6, fontWeight: 400, margin: "6px 14px 0 0", alignItems: "center" }}>
+                <input type="checkbox" checked={gunler.includes(i + 1)} onChange={() => toggle(gunler, i + 1, setGunler)} />{t(g)}
+              </label>
+            ))}
           </fieldset>
-          {sureTur === "gun" ? (
-            <>
-              <label htmlFor="r-gun">{t("Toplam gün sayısı (1-180)")}</label>
-              <input id="r-gun" type="number" min={1} max={180} value={gun} onChange={(e) => setGun(Math.max(1, Math.min(180, Number(e.target.value) || 1)))} />
-            </>
-          ) : (
-            <>
-              <label htmlFor="r-sinav">{t("Sınav tarihi")}</label>
-              <input id="r-sinav" type="date" min={bugun()} value={sinav} onChange={(e) => setSinav(e.target.value)} />
-            </>
-          )}
-
-          <fieldset className="rota-alan">
-            <legend>{t("Hangi günler çalışacaksın?")}</legend>
-            <div className="rota-gunler">
-              {GUN_AD.map((ad, i) => (
-                <label key={ad} className="rota-gun"><input type="checkbox" checked={calisma.includes(i + 1)} onChange={() => setCalisma((c) => topla(c, i + 1))} />{t(ad)}</label>
-              ))}
-            </div>
-          </fieldset>
-
-          <label htmlFor="r-dk">{t("Günlük çalışma süresi: {n} dakika", { n: dakika })}</label>
-          <input id="r-dk" type="range" min={10} max={240} step={5} value={dakika} onChange={(e) => setDakika(Number(e.target.value))} />
-          <p className="hint">{t("Daha uzun süre için kutuya yazabilirsin (en çok 600).")} <input aria-label={t("Günlük dakika")} type="number" min={10} max={600} value={dakika} onChange={(e) => setDakika(Math.max(10, Math.min(600, Number(e.target.value) || 10)))} style={{ width: 90 }} /></p>
-
-          {onizleme && (
-            <p className="msg ok" role="status">
-              {t("{n} çalışma günü, toplam yaklaşık {s} saat {d} dakika", { n: onizleme.stage_count, s: Math.floor(toplamDk / 60), d: toplamDk % 60 })}
-            </p>
-          )}
+          <label htmlFor="r-dk">{t("Günlük süre (dakika)")}</label>
+          <input id="r-dk" type="number" min={10} max={600} step={5} value={dakika} onChange={(e) => setDakika(Number(e.target.value))} style={{ width: 120 }} />
+          <p className="hint" aria-live="polite">{t("Toplam ≈ {gun} çalışma günü × {dk} dk = {toplam} dk", { gun: gunSayisi, dk: dakika, toplam: toplamDk })}</p>
         </div>
       )}
 
       {adim === 2 && (
         <div className="card">
-          {yukleniyor && <p role="status">{t("Belgeden konular çıkarılıyor, bu yarım dakika sürebilir…")}</p>}
+          <h2 style={{ marginTop: 0 }}>{t("Konular ve hedef")}</h2>
+          {mesgul && <p role="status">{t("Konular belgeden çıkarılıyor…")}</p>}
+          {!mesgul && !konular && <p><button type="button" className="btn sec" onClick={konulariCikar}>{t("Konuları tekrar çıkar")}</button></p>}
           {konular && (
-            <>
-              <p className="hint">{konuKaynak === "heuristic" ? t("Konular otomatik çıkarılamadı; belge sayfa aralıklarına bölündü. Başlıkları kendin düzenleyebilirsin.") : t("Belgeden çıkarılan konular. Odaklanmak istediklerini işaretle; gereksizleri kaldır.")}</p>
-              <ol className="rota-konular">
+            <fieldset style={{ border: 0, padding: 0 }}>
+              <legend className="hint">{t("Odak konuları işaretle (planda öncelik kazanır).")}</legend>
+              <ul style={{ listStyle: "none", padding: 0 }}>
                 {konular.map((k, i) => (
-                  <li key={k.position}>
-                    <input type="text" aria-label={t("Konu başlığı")} value={k.title} maxLength={120}
-                      onChange={(e) => setKonular(konular.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)))} />
-                    <span className="hint">{k.page_from ? t("s. {a}-{b}", { a: k.page_from, b: k.page_to ?? k.page_from }) : ""}</span>
-                    <label className="rota-gun"><input type="checkbox" checked={!!k.is_focus} onChange={(e) => setKonular(konular.map((x, j) => (j === i ? { ...x, is_focus: e.target.checked } : x)))} />{t("Odaklan")}</label>
-                    <button type="button" className="btn sec" disabled={konular.length <= 1} aria-label={t("Konuyu kaldır: {ad}", { ad: k.title })}
-                      onClick={() => setKonular(konular.filter((_, j) => j !== i).map((x, j) => ({ ...x, position: j + 1 })))}>✕</button>
+                  <li key={k.position} style={{ margin: "8px 0" }}>
+                    <label style={{ fontWeight: 400, margin: 0, display: "flex", gap: 8, alignItems: "flex-start" }}>
+                      <input type="checkbox" checked={!!k.is_focus} onChange={() => setKonular(konular.map((x, j) => (j === i ? { ...x, is_focus: !x.is_focus } : x)))} />
+                      <span><strong>{k.title}</strong>
+                        {k.page_from ? <span className="hint"> · {k.page_to && k.page_to !== k.page_from ? t("s. {a}–{b}", { a: k.page_from, b: k.page_to }) : t("s. {a}", { a: k.page_from })}</span> : null}
+                        {k.summary && <span className="hint" style={{ display: "block" }}>{k.summary}</span>}</span>
+                    </label>
                   </li>
                 ))}
-              </ol>
-              <button type="button" className="btn sec" disabled={yukleniyor} onClick={() => konulariGetir(true)}>{t("Konuları yeniden çıkar")}</button>
-            </>
+              </ul>
+            </fieldset>
           )}
-          <label htmlFor="r-hedef">{t("Hedef puan: {n} / 100", { n: hedef })}</label>
+          <label htmlFor="r-hedef">{t("Hedef puan: {n}/100", { n: hedef })}</label>
           <input id="r-hedef" type="range" min={40} max={100} step={5} value={hedef} onChange={(e) => setHedef(Number(e.target.value))} />
-          <label htmlFor="r-sev">{t("Seviye")}</label>
-          <select id="r-sev" value={seviye} onChange={(e) => setSeviye(e.target.value as typeof seviye)}>
-            <option value="easy">{t("Kolay")}</option><option value="medium">{t("Orta")}</option><option value="hard">{t("Zor")}</option>
+          <label htmlFor="r-seviye">{t("Seviye")}</label>
+          <select id="r-seviye" value={seviye} onChange={(e) => setSeviye(e.target.value as any)}>
+            <option value="easy">{t("Temel")}</option><option value="medium">{t("Orta")}</option><option value="hard">{t("İleri düzey")}</option>
           </select>
-          {onizleme && onizleme.coverage < 1 && (
-            <p className="msg warn" role="status">
-              {t("Bu süreyle hedefin yaklaşık %{k} oranında karşılanabilir. Günlük süreyi yaklaşık {m} dakikaya çıkarmayı ya da bazı konuları kaldırmayı düşün.", { k: Math.round(onizleme.coverage * 100), m: onizleme.recommended_minutes })}
-            </p>
-          )}
         </div>
       )}
 
       {adim === 3 && (
-        <>
-          <div className="card">
-            <fieldset className="rota-alan">
-              <legend>{t("Hangi araçlarla çalışmak istersin? (en az 2)")}</legend>
-              {ARACLAR.map((a) => (
-                <label key={a.id} className="check"><input type="checkbox" checked={araclar.includes(a.id)} onChange={() => araToggle(a.id)} />{t(a.ad)}</label>
-              ))}
-            </fieldset>
-            <label htmlFor="r-ot">{t("Ön / son test soru sayısı: {n}", { n: onTestSoru })}</label>
-            <input id="r-ot" type="range" min={5} max={15} value={onTestSoru} onChange={(e) => setOnTestSoru(Number(e.target.value))} />
-            <fieldset className="rota-alan">
-              <legend>{t("Sınavdan kaç gün sonra kalıcılığını ölçelim? (en çok 2 seç)")}</legend>
-              <div className="rota-gunler">
-                {KALICILIK.map((d) => <label key={d} className="rota-gun"><input type="checkbox" checked={kalici.includes(d)} onChange={() => kaliciToggle(d)} />{t("{n}. gün", { n: d })}</label>)}
-              </div>
-            </fieldset>
-            <label className="check"><input type="checkbox" checked={onTestiAtla} onChange={(e) => setOnTestiAtla(e.target.checked)} />{t("Ön testi atla (tüm konuların bilgisi orta kabul edilir ve öğrenme kazanımı ölçülemez)")}</label>
-          </div>
-          <h2>{t("Hatırlatma ve araştırma ayarları")}</h2>
-          <RotaTercihleri />
-        </>
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>{t("Araçlar ve hatırlatma")}</h2>
+          <fieldset style={{ border: 0, padding: 0 }}>
+            <legend style={{ fontWeight: 700 }}>{t("Tercih ettiğin araçlar (en az 2)")}</legend>
+            {SECILEBILIR_ARACLAR.map((a) => (
+              <label key={a} style={{ display: "inline-flex", gap: 6, fontWeight: 400, margin: "6px 14px 0 0", alignItems: "center" }}>
+                <input type="checkbox" checked={araclar.includes(a)} onChange={() => toggle(araclar, a, setAraclar)} />{t(ARAC_AD[a])}
+              </label>
+            ))}
+          </fieldset>
+          <label htmlFor="r-on">{t("Ön test soru sayısı")}</label>
+          <input id="r-on" type="number" min={10} max={30} value={onTest} onChange={(e) => setOnTest(Number(e.target.value))} style={{ width: 100 }} />
+          <fieldset style={{ border: 0, padding: 0, margin: "14px 0 0" }}>
+            <legend style={{ fontWeight: 700 }}>{t("Sınavdan sonra kalıcılık ölçümü")}</legend>
+            {[7, 30].map((d) => (
+              <label key={d} style={{ display: "inline-flex", gap: 6, fontWeight: 400, margin: "6px 14px 0 0", alignItems: "center" }}>
+                <input type="checkbox" checked={kalici.includes(d)} onChange={() => toggle(kalici, d, setKalici)} />{t("{n}. gün", { n: d })}
+              </label>
+            ))}
+          </fieldset>
+          <label htmlFor="r-hat">{t("E-posta hatırlatması")}</label>
+          <select id="r-hat" value={hatirlat} onChange={(e) => setHatirlat(e.target.value as any)}>
+            <option value="off">{t("Kapalı")}</option><option value="missed">{t("Yalnızca aksarsam")}</option><option value="daily">{t("Her çalışma günü")}</option>
+          </select>
+          {hatirlat !== "off" && (
+            <>
+              <label htmlFor="r-saat">{t("Saat")}</label>
+              <select id="r-saat" value={saat} onChange={(e) => setSaat(Number(e.target.value))}>
+                {Array.from({ length: 17 }, (_, i) => i + 6).map((h) => <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>)}
+              </select>
+              <label htmlFor="r-haf">{t("Haftada en çok")}</label>
+              <select id="r-haf" value={haftalik} onChange={(e) => setHaftalik(Number(e.target.value))}>
+                {[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{t("{n} e-posta", { n })}</option>)}
+              </select>
+            </>
+          )}
+          <label style={{ fontWeight: 400, display: "flex", gap: 8, alignItems: "flex-start", marginTop: 18 }}>
+            <input type="checkbox" checked={onay} onChange={(e) => setOnay(e.target.checked)} />
+            <span>{t("Ölçüm sonuçlarımın, kimliğim gizlenerek (takma adlı) araştırmada kullanılmasına gönüllü olarak izin veriyorum. İstediğim zaman Hesabım'dan geri çekebilirim.")}</span>
+          </label>
+        </div>
       )}
 
-      <div role="alert">{hata && <p className="msg err">{hata}</p>}</div>
-      <div className="row" style={{ marginTop: 16 }}>
+      <p style={{ display: "flex", gap: 10, marginTop: 20 }}>
         {adim > 1 && <button type="button" className="btn sec" onClick={() => setAdim(adim - 1)}>{t("Geri")}</button>}
-        {adim < 3
-          ? <button type="button" className="btn" style={{ width: "auto", margin: 0 }} disabled={yukleniyor} onClick={ileri}>{t("İleri")}</button>
-          : <button type="button" className="btn" style={{ width: "auto", margin: 0 }} disabled={gonderiyor} onClick={olustur}>{gonderiyor ? t("Oluşturuluyor…") : t("Rotayı oluştur")}</button>}
-      </div>
+        <button type="button" className="btn" style={{ width: "auto", margin: 0 }} disabled={mesgul} onClick={ileri}>{adim === 3 ? t("Rotayı oluştur") : t("İleri")}</button>
+      </p>
     </div>
   );
 }

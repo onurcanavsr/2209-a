@@ -86,19 +86,18 @@ class Settings(BaseSettings):
     cost_llm_fast_in_per_mtok: float = 1.0
     cost_llm_fast_out_per_mtok: float = 5.0
     cost_tts_per_mchar: float = 15.0      # USD / milyon karakter, yalnızca TTS_PROVIDER=azure iken (edge ücretsiz sayılır)
-    # ---- Öğrenme rotası (Faz 17) ----
-    roadmap_enabled: bool = False         # kapalıyken /api/roadmaps vb. 404 döner (acil kapatma düğmesi)
-    daily_roadmap_limit: int = 3          # kullanıcı başına günlük konu çıkarma (yapay zekâ) sayısı
-    default_timezone: str = "Europe/Istanbul"
-    site_url: str = "https://yzders.com"  # e-posta bağlantıları için
-    research_salt: str = ""               # araştırma dışa aktarımında takma ad tuzu (openssl rand -hex 32)
+    # ---- Kişiselleştirilmiş öğrenme rotası (Faz 17). Ayrıntı: docs/OGRENME_ROTASI.md ----
+    roadmap_enabled: bool = False         # false: rota uç noktaları 404 döner (acil kapatma)
+    daily_roadmap_limit: int = 3          # kullanıcı başına günlük konu çıkarma (LLM) sayısı
+    reminders_enabled: bool = False       # false: hatırlatma işçisi e-posta göndermez
+    reminder_dry_run: bool = True         # true: e-posta GÖNDERİLMEZ, yalnızca reminder_log'a dry_run yazılır
+    reminder_daily_cap: int = 150         # tüm kullanıcılar için günlük hatırlatma üst sınırı (SMTP planının altında tutun)
+    reminder_max_per_run: int = 50        # işçinin tek turda göndereceği en çok e-posta
+    reminder_send_interval_s: float = 1.0 # gönderimler arası bekleme (SMTP'ye yumuşak hız)
+    research_salt: str = ""               # araştırma dışa aktarımında takma ad tuzu: openssl rand -hex 32 (boşsa dışa aktarım kapalı)
     research_consent_version: str = "2026-12-v1"
-    reminders_enabled: bool = False       # hatırlatma işçisi (jobs/runner.py); kapalıyken e-posta gitmez
-    reminder_dry_run: bool = True         # true: e-posta göndermeden reminder_log'a 'dry_run' yazar
-    reminder_daily_cap: int = 150         # günlük toplam hatırlatma (SMTP planının sınırının altında tutun)
-    reminder_max_per_run: int = 50
-    reminder_send_interval_s: float = 1.0
-    reminder_tick_s: int = 900
+    site_url: str = "https://yzders.com"  # e-posta bağlantıları için
+    api_public_url: str = ""              # örn. https://api.yzders.com: doluysa e-postalara tek tıkla abonelikten çıkma (RFC 8058) başlığı eklenir
     cost_chars_per_token: float = 3.0     # Türkçe için kaba oran (İngilizce ~4; yine de gerçek faturayla karşılaştırıp ayarlayın); gerçek faturayla karşılaştırıp ayarlayın
 
 

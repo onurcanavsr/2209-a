@@ -29,7 +29,7 @@ services:
         NEXT_PUBLIC_REGISTRATION_OPEN: ${REGISTRATION_OPEN:-false}
         NEXT_PUBLIC_SESLI_KOMUT: ${SESLI_KOMUT:-false}
         NEXT_PUBLIC_EMAIL_2FA: ${EMAIL_2FA_ENABLED:-false}   # API ile AYNI anahtar: arayüz kapısını açar
-        NEXT_PUBLIC_ROADMAP: ${ROADMAP_ENABLED:-false}       # API ile AYNI anahtar: menüde/belge sayfasında rota bağlantısı
+        NEXT_PUBLIC_ROADMAP: ${ROADMAP_ENABLED:-false}       # API ile AYNI anahtar: Öğrenme Rotası arayüzünü açar
     restart: unless-stopped
     networks: [edge]
 
@@ -40,6 +40,7 @@ services:
     environment:
       CORS_ORIGINS: https://${DOMAIN}
       REDIS_URL: redis://redis:6379/0
+      API_PUBLIC_URL: https://api.${DOMAIN}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health')"]
       interval: 30s
@@ -50,16 +51,17 @@ services:
     networks: [edge, internal]
     depends_on: [redis]
 
-  # Öğrenme rotası: hatırlatma e-postaları ve kaçırılan günlerin yeniden dengelenmesi (API ile aynı imaj, ayrı süreç).
-  # ROADMAP_ENABLED=false iken boş döner (hiçbir şey yapmaz). Gönderim ayrıca REMINDERS_ENABLED ve REMINDER_DRY_RUN ile yönetilir.
+  # Faz 17: hatırlatma e-postası ve "kaçırılan görev" işçisi. API ile aynı imaj (ek derleme maliyeti yok); ayrı süreç olduğu için
+  # API yeniden başlarken e-posta döngüsü bölünmez. edge: SMTP ve Supabase'e çıkış; internal: Redis kilidi.
   worker:
     build: ./api
     restart: unless-stopped
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
+      API_PUBLIC_URL: https://api.${DOMAIN}
     command: ["python", "-m", "app.jobs.runner"]
-    networks: [edge, internal]   # edge: SMTP ve Supabase'e çıkış; internal: Redis
+    networks: [edge, internal]
     depends_on: [redis]
 
   redis:

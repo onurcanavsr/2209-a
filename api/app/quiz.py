@@ -64,29 +64,40 @@ def select_source(text: str, max_chars: int = SOURCE_MAX_CHARS) -> str:
     return "\n\n".join(chunks[int(i * step)] for i in range(k))
 
 
+def topic_extra(topics: list[tuple[int, str, int]] | None, avoid: list[str] | None, lang: str) -> str:
+    """Rota ölçümleri (ön/son/kalıcılık testi) için isteğe bağlı ek yönerge: konu etiketi (k), konu başına soru sayısı
+    ve (paralel form için) daha önce sorulmuş soruların tekrarlanmaması. topics: (numara, başlık, soru sayısı)."""
+    parts = []
+    if topics:
+        lines = "; ".join(f"{k}: {t} ({n})" for k, t, n in topics if n > 0)
+        if lang == "en":
+            parts.append(f"Topics (number: title (number of questions)): {lines}. Give every question a 'k' field holding the "
+                         "topic number it belongs to, and write exactly that many questions for each topic.")
+        else:
+            parts.append(f"Konular (numara: başlık (soru sayısı)): {lines}. Her soruya ait olduğu konunun numarasını 'k' alanına "
+                         "yaz ve her konu için tam olarak bu kadar soru hazırla.")
+    if avoid:
+        shown = "\n".join(f"- {q[:200]}" for q in avoid[:30])
+        parts.append(("Do NOT ask these questions again (ask different questions about the same topics):\n" if lang == "en"
+                      else "Şu soruları TEKRAR SORMA (aynı konulardan farklı sorular hazırla):\n") + shown)
+    return "\n".join(parts)
+
+
 def build_prompt(title: str, text: str, count: int, difficulty: str, lang: str = "tr",
-                 topics: list[tuple[int, str]] | None = None, avoid: list[str] | None = None) -> str:
-    """topics: [(konu_no, başlık)] verilirse her soruya konu etiketi ('k') istenir (öğrenme rotası ön/son testi).
-    avoid: daha önce sorulmuş soru metinleri (son test, ön testin sorularını tekrarlamasın)."""
+                 topics: list[tuple[int, str, int]] | None = None, avoid: list[str] | None = None,
+                 source: str | None = None) -> str:
+    """topics/avoid/source isteğe bağlıdır (rota ölçümleri); verilmezse eski davranış aynen sürer."""
     schema = ('{"sorular": [{"soru": "...", "secenekler": ["...", "...", "...", "..."], '
               '"dogru": 0, "aciklama": "..."' + (', "k": 1' if topics else '') + '}]}')
-    extra = ""
-    if topics:
-        listing = "; ".join(f"{n}: {name}" for n, name in topics)
-        extra += ((f"Topics (number: title): {listing}\nSet 'k' to the number of the topic each question tests; spread questions across topics.\n")
-                  if lang == "en" else
-                  (f"Konular (numara: başlık): {listing}\nHer sorunun 'k' alanına test ettiği konunun numarasını yaz; soruları konulara dağıt.\n"))
-    if avoid:
-        lst = " | ".join(a[:120] for a in avoid[:20])
-        extra += (f"Do not repeat or paraphrase these questions: {lst}\n" if lang == "en"
-                  else f"Şu soruları tekrar etme ve başka sözcüklerle sorma: {lst}\n")
+    extra = topic_extra(topics, avoid, lang)
+    body = _wrap(source if source is not None else select_source(text))
     if lang == "en":
         return (f"Document title: {title}\nDifficulty: {DIFFICULTY_EN[difficulty]}\n"
                 f"Write exactly {count} questions. The 'dogru' field is the zero-based index (0-3) of the correct option.\n"
-                f"{extra}Format: {schema}\n{_wrap(select_source(text))}")
+                + (extra + "\n" if extra else "") + f"Format: {schema}\n{body}")
     return (f"Belge başlığı: {title}\nZorluk: {DIFFICULTY[difficulty]}\n"
             f"Tam olarak {count} soru hazırla. 'dogru' alanı doğru şıkkın 0'dan başlayan sırasıdır (0-3).\n"
-            f"{extra}Biçim: {schema}\n{_wrap(select_source(text))}")
+            + (extra + "\n" if extra else "") + f"Biçim: {schema}\n{body}")
 
 
 def _extract_json(raw: str) -> dict:
@@ -104,7 +115,7 @@ def _extract_json(raw: str) -> dict:
     return data
 
 
-def _valid(q, lang: str = "tr") -> dict | None:
+def _valid(q, lang: str = "tr", n_topics: int | None = None) -> dict | None:
     if not isinstance(q, dict):
         return None
     soru, acik = q.get("soru"), q.get("aciklama")
@@ -123,12 +134,17 @@ def _valid(q, lang: str = "tr") -> dict | None:
     banned = _BANNED_EN if lang == "en" else _BANNED
     if any(w in n for n in norm for w in banned):      # karıştırılınca anlamını yitirir
         return None
-    return {"question": soru.strip(), "options": [o.strip() for o in opts], "answer": dogru,
-            "explanation": acik.strip()}
+    out = {"question": soru.strip(), "options": [o.strip() for o in opts], "answer": dogru,
+           "explanation": acik.strip()}
+    if n_topics:   # konu etiketi: geçersiz numara soruyu ELEMEZ, yalnızca etiketsiz bırakır
+        k = q.get("k")
+        if isinstance(k, int) and not isinstance(k, bool) and 1 <= k <= n_topics:
+            out["topic"] = k
+    return out
 
 
 def parse_quiz(raw: str, count: int, rng: random.Random | None = None, lang: str = "tr",
-               topic_numbers: set[int] | None = None) -> list[dict]:
+               n_topics: int | None = None) -> list[dict]:
     """Model çıktısını doğrular; geçersiz/tekrar soruları atar; şıkları karıştırır (modelin 'hep A' eğilimine karşı)."""
     rng = rng or random.Random()
     data = _extract_json(raw)
@@ -137,13 +153,9 @@ def parse_quiz(raw: str, count: int, rng: random.Random | None = None, lang: str
         raise QuizParseError("'sorular' listesi yok")
     out, seen = [], set()
     for it in items:
-        q = _valid(it, lang)
+        q = _valid(it, lang, n_topics)
         if not q:
             continue
-        if topic_numbers:                              # geçersiz konu etiketi atılır (soru elenmez)
-            k = it.get("k")
-            if isinstance(k, int) and not isinstance(k, bool) and k in topic_numbers:
-                q["topic"] = k
         key = normalize(q["question"])
         if key in seen:
             continue

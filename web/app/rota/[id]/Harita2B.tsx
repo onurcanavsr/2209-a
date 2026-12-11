@@ -1,46 +1,42 @@
 "use client";
-import { sinirlar, yolNoktalari } from "@/lib/rota/yol";
-import type { AsamaOzet } from "@/lib/rota/api";
+import { useEffect, useRef, useState } from "react";
+import { useLang } from "@/lib/i18n/client";
+import { yolNoktalari, yolSvg } from "@/lib/rota/yol";
+import type { Asama } from "@/lib/rota/api";
 
-export type HaritaProps = {
-  asamalar: AsamaOzet[];
-  karakter: number;          // karakterin durduğu aşama no (0 = başlangıç)
-  secili: number;            // seçili aşama no
-  onSec: (no: number) => void;
-};
+/** 2B yol haritası (SVG). Süs katmanıdır: aynı bilgi AsamaListesi'nde erişilebilir biçimde de bulunur. */
+export default function Harita2B({ asamalar, karakter, secili, onSec }: {
+  asamalar: Asama[]; karakter: number; secili: number | null; onSec: (no: number) => void;
+}) {
+  const { t } = useLang();
+  const { noktalar, H } = yolNoktalari(asamalar.length, 640, 5);
+  const onceki = useRef(karakter);
+  const [duyuru, setDuyuru] = useState("");
+  useEffect(() => {
+    if (karakter > onceki.current) setDuyuru(t("Karakter {n}. aşamaya ilerledi.", { n: karakter }));
+    onceki.current = karakter;
+  }, [karakter, t]);
 
-const OL = 38, KENAR = 30;
+  const idx = Math.max(0, asamalar.findIndex((a) => a.stage_no === karakter));
+  const kPos = karakter > 0 ? noktalar[idx] : { x: noktalar[0].x - 28, y: noktalar[0].y };
+  const renk = (a: Asama) => a.status === "done" ? "var(--ok)" : a.status === "missed" ? "var(--mut)" : a.kind === "retention" ? "var(--surf2)" : "var(--pri)";
 
-/** Hafif yedek harita (SVG). 3D açılamıyorsa ya da kullanıcı istemezse gösterilir; erişilebilir bilgi AsamaListesi'ndedir. */
-export default function Harita2B({ asamalar, karakter, secili, onSec }: HaritaProps) {
-  const p = yolNoktalari(asamalar.length);
-  const s = sinirlar(p);
-  const w = s.genislik * OL + KENAR * 2, h = s.derinlik * OL + KENAR * 2;
-  const xy = (i: number) => ({ x: (p[i].x - s.minX) * OL + KENAR, y: (p[i].z - s.minZ) * OL + KENAR });
-  const kIdx = Math.min(Math.max(karakter - 1, 0), Math.max(0, p.length - 1));
-  const yol = p.map((_, i) => `${i ? "L" : "M"}${xy(i).x.toFixed(1)} ${xy(i).y.toFixed(1)}`).join(" ");
-  const renk = (a: AsamaOzet) => a.status === "done" ? "var(--ok)" : a.status === "missed" ? "var(--err)" : a.kind === "retention" ? "var(--mut)" : "var(--pri)";
   return (
-    <svg className="rota-harita-svg" viewBox={`0 0 ${w} ${h}`} aria-hidden="true" focusable="false" style={{ width: "100%", maxHeight: 420 }}>
-      <path d={yol} fill="none" stroke="var(--bd)" strokeWidth={6} strokeLinecap="round" strokeLinejoin="round" />
-      {asamalar.map((a, i) => {
-        const { x, y } = xy(i);
-        return (
-          <g key={a.stage_no} onClick={() => onSec(a.stage_no)} style={{ cursor: "pointer" }}>
-            {secili === a.stage_no && <circle cx={x} cy={y} r={17} fill="none" stroke="var(--txt)" strokeWidth={2.5} />}
-            <circle cx={x} cy={y} r={13} fill={renk(a)} opacity={a.status === "open" ? 0.85 : 1} />
-            <text x={x} y={y + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="var(--pri-t)">{a.stage_no}</text>
+    <div className="rota-harita">
+      <svg viewBox={`0 0 640 ${H}`} role="img" aria-label={t("Öğrenme yolu haritası")} aria-hidden="true" style={{ width: "100%", height: "auto", maxHeight: 420 }}>
+        <path d={yolSvg(noktalar)} fill="none" stroke="var(--bd)" strokeWidth="6" strokeLinecap="round" />
+        {asamalar.map((a, i) => (
+          <g key={a.id} transform={`translate(${noktalar[i].x},${noktalar[i].y})`}>
+            <circle r={secili === a.stage_no ? 20 : 16} fill={renk(a)} stroke={secili === a.stage_no ? "var(--txt)" : "var(--bd)"} strokeWidth="3"
+              strokeDasharray={a.kind === "retention" ? "4 3" : undefined} style={{ cursor: "pointer" }} onClick={() => onSec(a.stage_no)} />
+            <text textAnchor="middle" dy="5" fontSize="13" fontWeight="700" fill={a.status === "open" && a.kind !== "retention" ? "var(--pri-t)" : "var(--txt)"} pointerEvents="none">{a.stage_no}</text>
           </g>
-        );
-      })}
-      {p.length > 0 && (() => {
-        const { x, y } = xy(kIdx);
-        return (
-          <g transform={`translate(${x} ${y - 24})`} style={{ transition: "transform .6s ease" }}>
-            <circle r={7} cy={-8} fill="var(--txt)" /><path d="M-7 8 L0 -2 L7 8 Z" fill="var(--txt)" /><circle r={9} cy={-8} fill="none" stroke="var(--bg)" strokeWidth={1.5} />
-          </g>
-        );
-      })()}
-    </svg>
+        ))}
+        <g transform={`translate(${kPos.x},${kPos.y - 30})`} style={{ transition: "transform .8s ease" }}>
+          <circle r="7" cy="-8" fill="var(--txt)" /><rect x="-7" y="0" width="14" height="14" rx="5" fill="var(--txt)" />
+        </g>
+      </svg>
+      <p className="sr-only" role="status" aria-live="polite">{duyuru}</p>
+    </div>
   );
 }

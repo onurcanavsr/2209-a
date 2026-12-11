@@ -1,64 +1,57 @@
-import { apiFetch, hataMesaji } from "@/lib/api";
+// Öğrenme rotası: tipler, derleme anahtarı ve görev → ekran bağlantısı (saf; Vitest ile test edilir).
+export const ROTA_ACIK = process.env.NEXT_PUBLIC_ROADMAP === "true";
 
-export type Arac = "summary" | "qa" | "cards" | "review" | "audio" | "quiz" | "read" | "assessment";
-export type AsamaTur = "pretest" | "learn" | "review" | "mixed" | "mock" | "posttest" | "retention";
-export type AsamaDurum = "open" | "done" | "missed";
+export type Arac = "summary" | "qa" | "cards" | "quiz" | "audio" | "review" | "read" | "notes" | "assessment";
+export const SECILEBILIR_ARACLAR: Arac[] = ["summary", "qa", "cards", "quiz", "audio"];
 
 export type Konu = {
-  position: number; title: string; summary?: string; page_from?: number | null; page_to?: number | null;
-  weight?: number; is_focus?: boolean; mastery?: number; prereq?: number[]; prereq_positions?: number[];
-};
-export type RotaDegiskenleri = {
-  total_days?: number; start_date?: string; exam_date?: string; study_days: number[]; daily_minutes: number;
-  target_score: number; level: "easy" | "medium" | "hard"; preferred_tools: string[]; pretest_questions: number;
-  retention_days: number[];
+  position: number; title: string; summary: string; page_from: number | null; page_to: number | null;
+  weight: number; is_focus?: boolean; mastery?: number; prereq_positions: number[];
 };
 export type Rota = {
-  id: string; document_id: string; title: string; status: "pretest" | "active" | "completed" | "archived";
+  id: string; document_id: string; title: string; status: "draft" | "pretest" | "active" | "completed" | "archived";
   start_date: string; exam_date: string; study_days: number[]; daily_minutes: number; target_score: number;
   level: "easy" | "medium" | "hard"; preferred_tools: string[]; pretest_questions: number; retention_days: number[];
-  coverage: number | null; recommended_minutes: number | null; plan_version: number; character_stage: number;
+  coverage: number | null; plan_version: number; character_stage: number;
+  stages_total?: number; stages_done?: number;
 };
-export type AsamaOzet = {
-  stage_no: number; date: string; kind: AsamaTur; status: AsamaDurum; planned_minutes: number;
-  topic_positions: number[]; tasks_done: number; tasks_total: number;
+export type Asama = {
+  id: string; stage_no: number; scheduled_date: string; kind: "pretest" | "learn" | "review" | "mixed" | "mock" | "posttest" | "retention";
+  status: "open" | "done" | "missed"; planned_minutes: number; topic_positions: number[]; completed_at: string | null;
 };
-export type Olcum = { kind: "pre" | "post" | "retention"; offset_days: number; scheduled_for: string; completed: boolean; pct: number | null };
-export type PlanOzeti = { stage_count: number; coverage: number; recommended_minutes: number; skipped_topics: number[]; total_minutes: number };
-export type RotaDetayVeri = { roadmap: Rota; today: string; topics: Konu[]; stages: AsamaOzet[]; assessments: Olcum[]; plan?: PlanOzeti };
 export type Gorev = {
-  id: string; position: number; tool: Arac; topic_position: number | null; minutes: number;
-  params: Record<string, unknown>; goal: Record<string, unknown>; required: boolean;
-  status: "todo" | "done" | "skipped"; moved_from_stage: number | null; started_at: string | null;
+  id: string; stage_id: string; position: number; tool: Arac; topic_position: number | null; minutes: number;
+  params: Record<string, any>; goal: Record<string, any>; required: boolean; status: "todo" | "done" | "skipped";
+  moved_from_stage: number | null;
 };
-export type AsamaAyrinti = { stage_no: number; date: string; kind: AsamaTur; status: AsamaDurum; planned_minutes: number; tasks: Gorev[] };
-export type Tercihler = {
-  timezone: string; reminder_mode: "off" | "missed" | "daily"; reminder_hour: number; max_reminders_per_week: number;
-  research_consent: boolean; research_consent_at?: string | null; consent_version?: string | null;
-};
-export type Rapor = {
-  pre: { pct: number } | null; post: { pct: number } | null; gain: number | null; normalized_gain: number | null;
-  retention: { offset_days: number; scheduled_for: string; pct: number | null; ratio: number | null }[];
-  adherence: number | null; tasks_done: number; tasks_total: number; active_days: number; study_days: number; reviews: number;
-  by_tool: Record<string, { done: number; total: number }>;
-  topics: { position: number; title: string; mastery: number; pre: number | null; post: number | null }[];
-  coverage: number | null; recommended_minutes: number | null; target_score: number;
-};
+export type Olcum = { id: string; kind: "pre" | "post" | "retention"; offset_days: number; scheduled_for: string; score: number | null; total: number | null; completed_at: string | null };
+export type Uygunluk = { coverage: number; needed_minutes: number; recommended_minutes: number; deferred_topics: number[]; study_days: number; daily_minutes: number };
+export type Detay = { roadmap: Rota; today: string; today_stage: number | null; stages: Asama[]; topics: Konu[]; assessments: Olcum[]; tasks: Gorev[] };
 
-export type Sonuc<T> = { ok: true; veri: T } | { ok: false; hata: string };
-
-/** JSON istek; ağ ve sunucu hatalarını tek biçimde döndürür (arayüz iletiyi doğrudan gösterir). */
-export async function rota<T>(yol: string, varsayilanHata: string, init: { method?: string; body?: unknown } = {}): Promise<Sonuc<T>> {
-  try {
-    const r = await apiFetch(yol, {
-      method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
-      headers: init.body !== undefined ? { "Content-Type": "application/json" } : undefined,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    });
-    if (!r.ok) return { ok: false, hata: await hataMesaji(r, varsayilanHata) };
-    if (r.status === 204) return { ok: true, veri: undefined as T };
-    return { ok: true, veri: (await r.json()) as T };
-  } catch {
-    return { ok: false, hata: varsayilanHata };
+/** Görevin açılacağı ekran. Tüm bağlantılar &rota=<id>&gorev=<taskId> taşır (görev şeridi bunlardan çalışır). */
+export function gorevBaglantisi(g: Pick<Gorev, "id" | "tool" | "params">, rotaId: string, belgeId: string): string {
+  const q = `rota=${rotaId}&gorev=${g.id}`;
+  const bolum: Partial<Record<Arac, string>> = { summary: "ozet", qa: "soru", cards: "kartlar", audio: "dinle", quiz: "test", read: "metin", notes: "notlar" };
+  if (g.tool === "review") return `/rota/${rotaId}?tekrar=1&gorev=${g.id}`;
+  if (g.tool === "assessment") {
+    const p = g.params ?? {};
+    return `/rota/${rotaId}?olcum=${p.kind ?? "post"}${p.offset_days ? `&gun=${p.offset_days}` : ""}&gorev=${g.id}`;
   }
+  return `/belge/${belgeId}?b=${bolum[g.tool] ?? "ozet"}&${q}`;
+}
+
+export const ARAC_AD: Record<Arac, string> = {
+  summary: "Özet oku", qa: "Belgeye soru sor", cards: "Kart çalış", quiz: "Mini test çöz", audio: "Sesli dinle",
+  review: "Kart tekrarı", read: "Metni oku", notes: "Not al", assessment: "Ölçüm testi",
+};
+export const ASAMA_AD: Record<Asama["kind"], string> = {
+  pretest: "Ön test", learn: "Öğrenme", review: "Tekrar günü", mixed: "Karışık tekrar", mock: "Genel tekrar + deneme",
+  posttest: "Son test", retention: "Kalıcılık testi",
+};
+export const GUN_AD = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+
+/** Görev ilerleme olayı: çalışma ekranları iş bitince çağırır, görev şeridi dinleyip sunucudan kontrol ister. */
+export const ROTA_OLAY = "rota:ilerleme";
+export function rotaIlerleme() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(ROTA_OLAY));
 }

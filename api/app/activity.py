@@ -1,21 +1,36 @@
-"""Günlük etkinlik izleme (öğrenme rotası hatırlatmaları için): girişli bir kullanıcı bir gün içinde API'yi kullandıysa
-`user_daily_activity`'ye işlenir. Bekçilerden SONRA çalışır (yalnızca geçerli, etkin ve doğrulanmış oturumlar sayılır).
-Kullanıcı başına TTL ile sınırlı (10 dk'da en çok bir yazma), istek yolunu bekletmez (arka plan görevi)."""
+"""Günlük etkinlik izleme ("kullanıcı bugün siteye girdi mi?"): hatırlatma e-postalarının ve uyum ölçümünün girdisi.
+
+Girişli her istekte (jetonu geçerliyse) kullanıcı için günlük etkinlik işaretlenir; ama veritabanına en çok
+`THROTTLE_S` saniyede bir yazılır (bellek içi sınır). Yazım arka planda yapılır: yanıtı geciktirmez, hata istekleri bozmaz.
+Saf ASGI: SSE akışlarını bozmaz. Yalnızca ROADMAP_ENABLED=true iken çalışır."""
 import asyncio
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 log = logging.getLogger(__name__)
 
+THROTTLE_S = 600.0
+DEFAULT_TZ = "Europe/Istanbul"
+SKIP = {("GET", "/health"), ("OPTIONS", None)}
+_last: dict[str, float] = {}
+_tasks: set = set()   # arka plan görevleri çöp toplanmasın
 
-class ActivityTracker:
-    def __init__(self, app: Any, decode: Callable[[str], dict], touch: Callable[[str], Awaitable[None]],
-                 enabled: Callable[[], bool] = lambda: True, ttl: float = 600.0,
-                 clock: Callable[[], float] = time.monotonic):
-        self.app, self.decode, self.touch, self.enabled, self.ttl, self.clock = app, decode, touch, enabled, ttl, clock
-        self._seen: dict[str, float] = {}
-        self._tasks: set[asyncio.Task] = set()
+
+def local_date(now: datetime, tz_name: str | None) -> str:
+    try:
+        tz = ZoneInfo(tz_name or DEFAULT_TZ)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo(DEFAULT_TZ)
+    return now.astimezone(tz).date().isoformat()
+
+
+class ActivityMiddleware:
+    def __init__(self, app: Any, decode: Callable[[str], dict], record: Callable[[str], Awaitable[None]],
+                 enabled: Callable[[], bool] = lambda: True, clock: Callable[[], float] = time.monotonic):
+        self.app, self.decode, self.record, self.enabled, self.clock = app, decode, record, enabled, clock
 
     @staticmethod
     def _bearer(scope: dict) -> str | None:
@@ -26,29 +41,28 @@ class ActivityTracker:
                     return parts[1].strip()
         return None
 
-    async def _run(self, user_id: str) -> None:
-        try:
-            await self.touch(user_id)
-        except Exception:
-            self._seen.pop(user_id, None)            # başarısızsa bir sonraki istekte yeniden dene
-            log.debug("Etkinlik işlenemedi (%s)", user_id, exc_info=True)
-
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope.get("method") == "OPTIONS" or not self.enabled():
-            return await self.app(scope, receive, send)
-        token = self._bearer(scope)
-        if token:
-            try:
-                claims = await asyncio.to_thread(self.decode, token)
-                uid = str(claims.get("sub") or "") if isinstance(claims, dict) else ""
-            except Exception:
-                uid = ""
-            now = self.clock()
-            if uid and now - self._seen.get(uid, -1e12) >= self.ttl:
-                self._seen[uid] = now
-                if len(self._seen) > 5000:                       # bellek sınırı
-                    self._seen = {k: v for k, v in self._seen.items() if now - v < self.ttl}
-                task = asyncio.create_task(self._run(uid))
-                self._tasks.add(task)
-                task.add_done_callback(self._tasks.discard)
+        if scope["type"] == "http" and scope.get("method") != "OPTIONS" and scope.get("path") != "/health" and self.enabled():
+            token = self._bearer(scope)
+            if token:
+                try:
+                    claims = await asyncio.to_thread(self.decode, token)
+                    uid = str(claims.get("sub") or "")
+                except Exception:
+                    uid = ""
+                if uid:
+                    now = self.clock()
+                    if now - _last.get(uid, -THROTTLE_S) >= THROTTLE_S:
+                        if len(_last) > 5000:
+                            _last.clear()
+                        _last[uid] = now
+                        t = asyncio.create_task(self._safe(uid))
+                        _tasks.add(t)
+                        t.add_done_callback(_tasks.discard)
         return await self.app(scope, receive, send)
+
+    async def _safe(self, uid: str) -> None:
+        try:
+            await self.record(uid)
+        except Exception:
+            log.warning("Günlük etkinlik yazılamadı", exc_info=True)

@@ -103,7 +103,7 @@ Yapay zekâ destekli, erişilebilir akademik içerik platformu (TÜBİTAK 2209-A
 - **Yeni metin eklerken:** Arayüzde kaynak metin Türkçe yazılır ve `t("…")` ile sarılır; İngilizcesi `web/lib/i18n/en.ts`'e eklenir (`lib/i18n/core.test.ts` eksikleri yakalar). API iletileri için `api/app/i18n.py` (`EN` / `PATTERNS`; `tests/test_i18n.py` denetler).
 - **Kapsam dışı:** Supabase'in gönderdiği doğrulama / parola sıfırlama e-postalarının metni Supabase panelindeki şablonlardan düzenlenir (dil başına ayrı şablon yok; iki dilli bir metin yazabilirsiniz).
 
+## Faz 17: Öğrenme rotası
+Kişiselleştirilmiş çalışma planı, aralıklı tekrar (SM-2), ön/son/kalıcılık ölçümü ve hatırlatma e-postaları.
+Varsayılan olarak KAPALIDIR (`ROADMAP_ENABLED=false`). Kurulum sırası, ortam değişkenleri ve acil kapatma: [docs/OGRENME_ROTASI.md](docs/OGRENME_ROTASI.md).
 
-## Faz 17 - Kişiselleştirilmiş öğrenme rotası
-Kullanıcının seçtiği süre/tempo/hedefe göre ön testle başlayan dinamik çalışma planı, 3D harita üzerinde ilerleyen karakter, aralıklı tekrar (SM-2),
-ön test / son test / kalıcılık ölçümü ve aksayan günlerde e-posta hatırlatması. Kurulum, ortam değişkenleri ve yayın sırası: `docs/OGRENME_ROTASI.md`.

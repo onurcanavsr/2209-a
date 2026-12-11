@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, hataMesaji } from "@/lib/api";
+import { rotaIlerleme } from "@/lib/rota/api";
 import { Ozet } from "@/lib/markdown";
 import { dikteIste, onayIste, sesDuyur } from "@/lib/ses/kayit";
 import { istekAl } from "@/lib/ses/bolumGecis";
@@ -79,6 +80,7 @@ export default function SoruCevap({ docId }: { docId: string }) {
       }
       if (bitti && tam.trim()) {
         setGecmis((g) => [...g, { question: metin, answer: tam.trim(), sources: kaynaklar }]);
+        rotaIlerleme();
         setSoru(""); setAkan("");
         setDurum(t("Cevap hazır."));
         if (sesli) sesDuyur(t("Cevap hazır. {cevap}", { cevap: duzMetin(tam) }));

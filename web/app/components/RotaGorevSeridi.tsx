@@ -1,75 +1,79 @@
 "use client";
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { rota } from "@/lib/rota/api";
-import { ARAC_AD } from "@/lib/rota/gorev";
-import { useT } from "@/lib/i18n/client";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { apiFetch } from "@/lib/api";
+import { useLang } from "@/lib/i18n/client";
+import { ARAC_AD, ROTA_ACIK, ROTA_OLAY, type Arac } from "@/lib/rota/api";
 
-type GorevBilgi = { id: string; tool: keyof typeof ARAC_AD; minutes: number; status: string; topic_title: string | null; roadmap_id: string; goal: Record<string, number | boolean> };
-type Kontrol = { done: boolean; progress: { have: number; need: number }; stage_done: boolean; moved_to: number | null };
+type Durum = { done: boolean; progress: [number, number]; moved_to?: number | null; stage_done?: boolean };
 
-/** Belge ekranlarının üstünde: açık olan rota görevini ve ilerlemesini gösterir. Görevi başlatır, sunucuya
- *  "kontrol et" der (sunucu gerçek kayıtları sayar). Mevcut bölümlerde değişiklik gerekmez. */
-export default function RotaGorevSeridi({ gorevId }: { gorevId: string }) {
-  const t = useT();
-  const [g, setG] = useState<GorevBilgi | null>(null);
-  const [ilerleme, setIlerleme] = useState("");
-  const [bitti, setBitti] = useState(false);
-  const [hata, setHata] = useState("");
-  const [asamaBitti, setAsamaBitti] = useState(false);
-  const calisiyor = useRef(false);
+/** Mevcut bölümlerin üstündeki rota görev şeridi (?rota=…&gorev=… varsa). Tamamlanma kanıtını SUNUCU sayar: şerit yalnızca "kontrol et" der. */
+export default function RotaGorevSeridi() {
+  const sp = useSearchParams();
+  const rota = sp?.get("rota"), gorev = sp?.get("gorev");
+  if (!ROTA_ACIK || !rota || !gorev) return null;
+  return <Serit key={gorev} rota={rota} gorev={gorev} />;
+}
+
+function Serit({ rota, gorev }: { rota: string; gorev: string }) {
+  const { t } = useLang();
+  const [g, setG] = useState<{ tool: Arac; minutes: number; topic_position: number | null; status: string } | null>(null);
+  const [durum, setDurum] = useState<Durum | null>(null);
+  const [mesaj, setMesaj] = useState("");
+  const bitti = useRef(false);
 
   const kontrol = useCallback(async () => {
-    if (calisiyor.current) return;
-    calisiyor.current = true;
-    const r = await rota<Kontrol>(`/api/roadmap-tasks/${gorevId}/check`, t("Görev kontrol edilemedi."), { body: {} });
-    calisiyor.current = false;
-    if (!r.ok) return setHata(r.hata);
-    setHata("");
-    if (r.veri.done) { setBitti(true); setAsamaBitti(r.veri.stage_done); }
-    else setIlerleme(t("{a} / {b} tamamlandı", { a: r.veri.progress.have, b: r.veri.progress.need }));
-  }, [gorevId, t]);
+    if (bitti.current) return;
+    try {
+      const r = await apiFetch(`/api/roadmap-tasks/${gorev}/check`, { method: "POST" });
+      if (!r.ok) return;                       // doğrulanamayan araç (409) ya da geçici hata: sessizce geç
+      const j: Durum = await r.json();
+      setDurum(j);
+      if (j.done) {
+        bitti.current = true;
+        setMesaj(j.stage_done ? t("Görev tamamlandı! Aşama bitti, karakter ilerliyor.") : t("Görev tamamlandı!"));
+      }
+    } catch {}
+  }, [gorev, t]);
 
   useEffect(() => {
     (async () => {
-      const r = await rota<GorevBilgi>(`/api/roadmap-tasks/${gorevId}`, t("Görev yüklenemedi."));
-      if (!r.ok) return setHata(r.hata);
-      setG(r.veri);
-      if (r.veri.status === "done") return setBitti(true);
-      await rota(`/api/roadmap-tasks/${gorevId}/start`, t("Görev başlatılamadı."), { body: {} });
+      try {
+        await apiFetch(`/api/roadmap-tasks/${gorev}/start`, { method: "POST" });
+        const r = await apiFetch(`/api/roadmaps/${rota}`);
+        if (r.ok) {
+          const d = await r.json();
+          const tk = (d.tasks as any[]).find((x) => x.id === gorev);
+          if (tk) { setG(tk); if (tk.status === "done") { bitti.current = true; setMesaj(t("Görev tamamlandı!")); } }
+        }
+      } catch {}
+      kontrol();
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gorevId]);
-
-  // Kullanıcı çalışırken sessizce kontrol: 20 sn'de bir ve bölümler "rota:ilerleme" olayı yayınladığında
-  useEffect(() => {
-    if (!g || bitti || g.tool === "audio" || g.tool === "read") return;
-    const h = setInterval(() => { if (!document.hidden) void kontrol(); }, 20000);
-    const ol = () => void kontrol();
-    window.addEventListener("rota:ilerleme", ol);
-    return () => { clearInterval(h); window.removeEventListener("rota:ilerleme", ol); };
-  }, [g, bitti, kontrol]);
+    const olay = () => kontrol();
+    window.addEventListener(ROTA_OLAY, olay);
+    const iv = window.setInterval(() => { if (document.visibilityState === "visible") kontrol(); }, 20000);
+    return () => { window.removeEventListener(ROTA_OLAY, olay); window.clearInterval(iv); };
+  }, [gorev, rota, kontrol, t]);
 
   async function tamamladim() {
-    const r = await rota<{ done: boolean; stage_done: boolean }>(`/api/roadmap-tasks/${gorevId}/self-complete`, t("Görev tamamlanamadı."), { body: {} });
-    if (r.ok) { setBitti(true); setAsamaBitti(r.veri.stage_done); setHata(""); } else setHata(r.hata);
+    const r = await apiFetch(`/api/roadmap-tasks/${gorev}/self-complete`, { method: "POST" });
+    if (r.ok) { bitti.current = true; setMesaj(t("Görev tamamlandı!")); setG((x) => x && { ...x, status: "done" }); }
+    else { try { setMesaj((await r.json()).detail); } catch { setMesaj(t("Henüz tamamlanamadı.")); } }
   }
 
-  if (!g) return hata ? <p className="msg err" role="alert">{hata}</p> : null;
+  const kendi = g && ["audio", "read", "notes"].includes(g.tool);
   return (
-    <aside className={`rota-seridi ${bitti ? "bitti" : ""}`} aria-label={t("Rota görevi")}>
-      <div>
-        <strong>{t("Rota görevi")}:</strong> {t(ARAC_AD[g.tool] ?? g.tool)}{g.topic_title ? ` — ${g.topic_title}` : ""} · {t("{n} dk", { n: g.minutes })}
-        {ilerleme && !bitti && <span className="hint" role="status"> · {ilerleme}</span>}
-        {bitti && <span role="status"> · ✓ {t("Tamamlandı")}{asamaBitti ? ` · ${t("Aşama bitti!")}` : ""}</span>}
-      </div>
-      <div className="row">
-        {!bitti && (g.tool === "audio" || g.tool === "read")
-          ? <button type="button" className="btn sec" onClick={tamamladim}>{t("Tamamladım")}</button>
-          : !bitti && <button type="button" className="btn sec" onClick={() => kontrol()}>{t("Kontrol et")}</button>}
-        <Link href={`/rota/${g.roadmap_id}`} className="btn sec" style={{ textDecoration: "none" }}>{t("Rotama dön")}</Link>
-      </div>
-      <div role="alert">{hata && <span className="msg err">{hata}</span>}</div>
-    </aside>
+    <div className="rota-serit" role="region" aria-label={t("Rota görevi")}>
+      <span>
+        <strong>{t("Rota görevi")}:</strong> {g ? t(ARAC_AD[g.tool]) : t("Yükleniyor…")}
+        {durum && !durum.done && durum.progress[1] > 1 ? ` (${durum.progress[0]}/${durum.progress[1]})` : ""}
+      </span>
+      <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        {kendi && !bitti.current && <button type="button" className="btn sec" onClick={tamamladim}>{t("Tamamladım")}</button>}
+        <Link href={`/rota/${rota}`}>{t("Rotaya dön")}</Link>
+      </span>
+      <span role="status" aria-live="polite" className={mesaj ? "" : "sr-only"}>{mesaj}</span>
+    </div>
   );
 }

@@ -1,403 +1,245 @@
-"""Öğrenme rotası iş mantığı: planı kalıcılaştırma, yeniden planlama, yeniden dengeleme, görev kanıtı, rapor.
-Veritabanına yalnızca `store.rm_*` yardımcılarıyla (beyaz listeli tablolar) ve mevcut store metotlarıyla erişir."""
-from __future__ import annotations
-
+"""Rota iş mantığı (veritabanı katmanıyla konuşur; API ve işçi paylaşır): plan kaydetme, yeniden planlama,
+kaçırılanları işaretleme ve yeniden dengeleme, aşama/rota tamamlama, hata kartları, kart eşitleme."""
 import logging
-from datetime import date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..config import get_settings
-from . import metrics
-from .planner import LEARN_ORDER, Plan, PlanError, PlanInput, Topic, plan_roadmap, rebalance
+from ..qa import normalize
+from . import planner as pl
 
 log = logging.getLogger(__name__)
 
-LEARN_TOOLS = set(LEARN_ORDER)
-MIN_READ_S = 45        # özet görevi: açıldıktan sonra en az bu kadar saniye geçmeli
+DEFAULT_TZ = "Europe/Istanbul"
+MAX_CARDS_PER_DOC = 200
+LEARN_TOOLS = ("summary", "qa", "cards", "quiz", "audio", "read")
 
 
-# ---- küçük yardımcılar ------------------------------------------------------------------------------------
+def local_today(now: datetime, tz_name: str | None) -> date:
+    try:
+        tz = ZoneInfo(tz_name or DEFAULT_TZ)
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo(DEFAULT_TZ)
+    return now.astimezone(tz).date()
+
+
+def _d(v) -> date:
+    return v if isinstance(v, date) else date.fromisoformat(str(v)[:10])
+
+
 def eq(v) -> str:
     return f"eq.{v}"
 
 
-def in_(ids) -> str:
-    return "in.(" + ",".join(str(i) for i in ids) + ")"
-
-
-def tz_of(name: str | None) -> ZoneInfo:
-    try:
-        return ZoneInfo(name or get_settings().default_timezone)
-    except Exception:
-        return ZoneInfo("Europe/Istanbul")
-
-
-def local_today(tz_name: str | None, now: datetime | None = None) -> date:
-    return (now or datetime.now(timezone.utc)).astimezone(tz_of(tz_name)).date()
-
-
-def day_start_utc(d: date, tz_name: str | None) -> datetime:
-    return datetime.combine(d, time.min, tzinfo=tz_of(tz_name)).astimezone(timezone.utc)
-
-
-def as_date(v) -> date:
-    return v if isinstance(v, date) and not isinstance(v, datetime) else date.fromisoformat(str(v)[:10])
-
-
-def parse_ts(v) -> datetime | None:
-    if not v:
-        return None
-    s = str(v).replace("Z", "+00:00")
-    d = datetime.fromisoformat(s)
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-
-
-# ---- tercihler ---------------------------------------------------------------------------------------------
-PREF_DEFAULTS = {"timezone": "Europe/Istanbul", "reminder_mode": "missed", "reminder_hour": 19,
-                 "max_reminders_per_week": 3, "research_consent": False}
-
-
+# ----------------------------------------------------------------------------------------------- tercihler
 async def get_prefs(store, user_id: str) -> dict:
-    rows = await store.rm_select("study_prefs", {"user_id": eq(user_id), "limit": "1"})
-    return rows[0] if rows else {"user_id": user_id, **PREF_DEFAULTS, "unsubscribe_token": None}
-
-
-async def ensure_prefs(store, user_id: str) -> dict:
-    """Hatırlatma e-postalarındaki 'kapat' bağlantısı için kullanıcının tercih satırı (ve token'ı) olmalı."""
-    rows = await store.rm_select("study_prefs", {"user_id": eq(user_id), "limit": "1"})
+    """Tercih satırı yoksa varsayılanlarla oluşturur (abonelikten çıkma jetonu da böylece üretilir)."""
+    rows = await store.rm_select("study_prefs", user_id)
     if rows:
         return rows[0]
-    try:
-        return (await store.rm_insert("study_prefs", {"user_id": user_id,
-                                                       "timezone": get_settings().default_timezone}))[0]
-    except Exception:       # eşzamanlı istek aynı satırı eklemiş olabilir
-        rows = await store.rm_select("study_prefs", {"user_id": eq(user_id), "limit": "1"})
-        if rows:
-            return rows[0]
-        raise
+    await store.rm_insert("study_prefs", [{"user_id": user_id}], on_conflict="user_id", ignore_duplicates=True)
+    rows = await store.rm_select("study_prefs", user_id)
+    return rows[0] if rows else {"user_id": user_id, "timezone": DEFAULT_TZ, "reminder_mode": "missed",
+                                 "reminder_hour": 19, "max_reminders_per_week": 3, "research_consent": False}
 
 
-# ---- konu dönüşümleri --------------------------------------------------------------------------------------
-def to_planner_topics(rows: list[dict], learned: set[int] | None = None) -> list[Topic]:
-    learned = learned or set()
-    return [Topic(position=r["position"], title=r["title"], weight=float(r.get("weight") or 0),
-                  mastery=float(r.get("mastery") if r.get("mastery") is not None else 0.5),
-                  focus=bool(r.get("is_focus")), learned=r["position"] in learned)
-            for r in sorted(rows, key=lambda r: r["position"])]
+# ----------------------------------------------------------------------------------------------- plan
+def planner_topics(rows: list[dict], studied: set[int] | None = None) -> list[pl.Topic]:
+    studied = studied or set()
+    out = []
+    for r in rows:
+        m = float(r.get("mastery") if r.get("mastery") is not None else 0.5)
+        if r["position"] in studied:        # yeniden planlamada zaten öğrenilmiş konu: yalnızca tekrar ağırlığı kalsın
+            m = max(m, 0.75)
+        out.append(pl.Topic(r["position"], r["title"], float(r.get("weight") or 0), m, bool(r.get("is_focus")),
+                            r.get("page_from"), r.get("page_to")))
+    return out
 
 
-def plan_input(rm: dict, topics: list[Topic], start: date, *, pretest_done: bool, posttest_done: bool = False,
-               first_stage_no: int = 1, include_retention: bool = True) -> PlanInput:
-    return PlanInput(
-        start=start, exam=as_date(rm["exam_date"]), study_days={int(x) for x in rm["study_days"]},
-        daily_minutes=int(rm["daily_minutes"]), target=int(rm["target_score"]), level=rm["level"],
-        tools=list(rm["preferred_tools"]), topics=topics, pretest_done=pretest_done, posttest_done=posttest_done,
-        retention_days=[int(x) for x in rm["retention_days"]], first_stage_no=first_stage_no,
-        include_retention=include_retention)
+def plan_input(roadmap: dict, topics: list[pl.Topic], start: date, first_stage_no: int = 1) -> pl.PlanInput:
+    return pl.PlanInput(start=start, exam=_d(roadmap["exam_date"]), study_days=[int(x) for x in roadmap["study_days"]],
+                        daily_minutes=int(roadmap["daily_minutes"]), topics=topics, target=int(roadmap["target_score"]),
+                        level=roadmap["level"], tools=list(roadmap["preferred_tools"]),
+                        retention_days=[int(x) for x in roadmap["retention_days"]],
+                        assess_questions=int(roadmap["pretest_questions"]), first_stage_no=first_stage_no)
 
 
-# ---- planı kalıcılaştırma ---------------------------------------------------------------------------------
-async def persist_plan(store, rm: dict, plan: Plan) -> None:
-    uid, rid = rm["user_id"], rm["id"]
-    stage_rows = [{"roadmap_id": rid, "user_id": uid, "stage_no": s.no, "scheduled_date": s.day.isoformat(),
-                   "kind": s.kind, "topic_positions": s.topics, "planned_minutes": s.minutes} for s in plan.stages]
-    inserted = await store.rm_insert("roadmap_stages", stage_rows)
-    ids = {r["stage_no"]: r["id"] for r in inserted}
+async def persist_plan(store, user_id: str, roadmap: dict, result: pl.PlanResult) -> None:
+    rid = roadmap["id"]
+    stage_rows = [{"roadmap_id": rid, "user_id": user_id, "stage_no": s.stage_no, "scheduled_date": s.date.isoformat(),
+                   "kind": s.kind, "topic_positions": s.topic_positions, "planned_minutes": s.planned_minutes,
+                   "status": "open"} for s in result.stages]
+    created = await store.rm_insert("roadmap_stages", stage_rows)
+    by_no = {r["stage_no"]: r["id"] for r in created}
     task_rows = []
-    for s in plan.stages:
-        for pos, t in enumerate(s.tasks):
-            task_rows.append({"stage_id": ids[s.no], "roadmap_id": rid, "user_id": uid, "position": pos,
-                              "tool": t.tool, "topic_position": t.topic, "minutes": t.minutes, "params": t.params,
-                              "goal": t.goal, "required": t.required})
-    if task_rows:
-        await store.rm_insert("roadmap_tasks", task_rows)
-    # Ölçüm kayıtları (son test + kalıcılık): tarihleri ölçüm tasarımının parçasıdır
-    existing = {(a["kind"], a["offset_days"]): a for a in
-                await store.rm_select("assessments", {"roadmap_id": eq(rid)})}
-    wanted = []
-    for s in plan.stages:
+    for s in result.stages:
         for t in s.tasks:
-            if t.tool == "assessment":
-                k, off = t.params["kind"], int(t.params.get("offset", 0))
-                if (k, off) in existing and existing[(k, off)].get("completed_at"):
-                    continue
-                wanted.append({"roadmap_id": rid, "user_id": uid, "kind": k, "offset_days": off,
-                               "scheduled_for": s.day.isoformat()})
-    if wanted:
-        await store.rm_insert("assessments", wanted, upsert_on="roadmap_id,kind,offset_days")
-    await store.rm_update("roadmaps", {"id": eq(rid)}, {
-        "coverage": plan.coverage, "recommended_minutes": plan.recommended_minutes,
-        "updated_at": datetime.now(timezone.utc).isoformat()})
+            task_rows.append({"stage_id": by_no[s.stage_no], "roadmap_id": rid, "user_id": user_id, "position": t.position,
+                              "tool": t.tool, "topic_position": t.topic_position, "minutes": max(1, t.minutes),
+                              "params": t.params, "goal": t.goal, "required": t.required, "status": "todo"})
+    await store.rm_insert("roadmap_tasks", task_rows)
+    # ölçüm kayıtları: son test (son çalışma günü) ve kalıcılık testleri (sınavdan d gün sonra)
+    study = [s for s in result.stages if s.kind != "retention"]
+    ass = [{"roadmap_id": rid, "user_id": user_id, "kind": "post", "offset_days": 0, "scheduled_for": study[-1].date.isoformat()}]
+    for s in result.stages:
+        if s.kind == "retention":
+            ass.append({"roadmap_id": rid, "user_id": user_id, "kind": "retention",
+                        "offset_days": s.tasks[0].params["offset_days"], "scheduled_for": s.date.isoformat()})
+    await store.rm_insert("assessments", ass, on_conflict="roadmap_id,kind,offset_days", ignore_duplicates=True)
+    await store.rm_update("roadmaps", user_id, {"id": eq(rid)}, {
+        "coverage": result.coverage, "updated_at": datetime.now(timezone.utc).isoformat()})
 
 
-async def build_initial_plan(store, rm: dict, topic_rows: list[dict], today: date, *, pretest_done: bool) -> Plan:
-    start = max(as_date(rm["start_date"]), today)
-    plan = plan_roadmap(plan_input(rm, to_planner_topics(topic_rows), start, pretest_done=pretest_done))
-    await persist_plan(store, rm, plan)
-    return plan
+async def mark_missed(store, user_id: str, roadmap: dict, today: date) -> int:
+    """Dünden önceki açık çalışma aşamalarını kapatır: zorunlu görevi kalmadıysa done, kaldıysa missed.
+    Son test ve kalıcılık aşamaları 'missed' olmaz (ölçüm hep açık kalır)."""
+    stages = await store.rm_select("roadmap_stages", user_id, {"roadmap_id": eq(roadmap["id"]), "status": eq("open")})
+    n = 0
+    for s in stages:
+        if _d(s["scheduled_date"]) >= today or s["kind"] in ("posttest", "retention"):
+            continue
+        todo = await store.rm_count("roadmap_tasks", user_id, {"stage_id": eq(s["id"]), "status": eq("todo"), "required": "eq.true"})
+        await store.rm_update("roadmap_stages", user_id, {"id": eq(s["id"])},
+                              {"status": "missed" if todo else "done",
+                               **({} if todo else {"completed_at": datetime.now(timezone.utc).isoformat()})})
+        n += bool(todo)
+    return n
 
 
-# ---- yeniden planlama (değişken güncelleme) ---------------------------------------------------------------
-async def replan(store, rm: dict, topic_rows: list[dict], today: date) -> Plan:
-    """Tamamlanan/geçmiş aşamalar korunur; bugünden itibaren kalan plan yeni değişkenlerle yeniden kurulur."""
-    rid = rm["id"]
-    stages = await store.rm_select("roadmap_stages", {"roadmap_id": eq(rid), "order": "stage_no.asc"})
-    tasks = await store.rm_select("roadmap_tasks", {"roadmap_id": eq(rid)})
+async def rebalance_roadmap(store, user_id: str, roadmap: dict, today: date) -> pl.RebalanceResult:
+    """Kaçırılan görevleri bugünden itibaren açık aşamaların boş kapasitesine kaydırır (bkz. planner.rebalance)."""
+    stages = await store.rm_select("roadmap_stages", user_id, {"roadmap_id": eq(roadmap["id"])}, order="stage_no.asc")
+    tasks = await store.rm_select("roadmap_tasks", user_id, {"roadmap_id": eq(roadmap["id"])})
+    cap = int(int(roadmap["daily_minutes"]) * pl.OVERSHOOT)
     by_stage: dict[str, list[dict]] = {}
     for t in tasks:
         by_stage.setdefault(t["stage_id"], []).append(t)
-
-    def keep(s: dict) -> bool:
-        return (as_date(s["scheduled_date"]) < today or s["status"] == "done"
-                or any(t["status"] == "done" for t in by_stage.get(s["id"], [])))
-
-    kept = [s for s in stages if keep(s) and s["kind"] != "retention"]
-    kept_ids = {s["id"] for s in kept}
-    last_no = max((s["stage_no"] for s in kept), default=0)
-    last_day = max((as_date(s["scheduled_date"]) for s in kept), default=None)
-    start = max(today, as_date(rm["start_date"]))
-    if last_day is not None and last_day >= start:
-        start = last_day + timedelta(1)
-
-    done_learn: dict[int, bool] = {}
-    for s in kept:
-        for t in by_stage.get(s["id"], []):
-            if t["tool"] in LEARN_TOOLS and t.get("topic_position") is not None:
-                p = t["topic_position"]
-                done_learn[p] = done_learn.get(p, True) and t["status"] == "done"
-    pending_learn = {t["topic_position"] for s in stages if s["id"] not in kept_ids
-                     for t in by_stage.get(s["id"], []) if t["tool"] in LEARN_TOOLS and t.get("topic_position") is not None}
-    learned = {p for p, ok in done_learn.items() if ok} - pending_learn
-
-    assess = await store.rm_select("assessments", {"roadmap_id": eq(rid)})
-    post_row = next((a for a in assess if a["kind"] == "post"), None)
-    pretest_done = True        # yeniden planlama yalnızca etkin (ön testi bitmiş ya da atlanmış) rotalarda yapılır
-    posttest_done = bool(post_row and post_row.get("completed_at"))
-    plan = plan_roadmap(plan_input(rm, to_planner_topics(topic_rows, learned), start, pretest_done=pretest_done,
-                                   posttest_done=posttest_done, first_stage_no=last_no + 1))   # PlanError: çağıran yakalar
-
-    drop = [s["id"] for s in stages if s["id"] not in kept_ids]
-    if drop:
-        await store.rm_delete("roadmap_stages", {"id": in_(drop)})
-    # Tamamlanmamış kalıcılık ölçümlerinden artık istenmeyenler silinir
-    wanted = {int(x) for x in rm["retention_days"]}
-    for a in assess:
-        if a["kind"] == "retention" and not a.get("completed_at") and a["offset_days"] not in wanted:
-            await store.rm_delete("assessments", {"id": eq(a["id"])})
-    await persist_plan(store, rm, plan)
-    await store.rm_update("roadmaps", {"id": eq(rid)}, {"plan_version": int(rm.get("plan_version") or 1) + 1})
-    return plan
+    rb = []
+    for s in stages:
+        open_future = s["status"] == "open" and _d(s["scheduled_date"]) >= today
+        status = "missed" if s["status"] == "missed" else ("open" if open_future else "done")
+        rb.append(pl.RbStage(s["stage_no"], status, s["kind"], cap,
+                             [pl.RbTask(t["id"], t["minutes"], t["tool"], t["required"], t["status"])
+                              for t in by_stage.get(s["id"], [])]))
+    res = pl.rebalance(rb)
+    no_to_id = {s["stage_no"]: s["id"] for s in stages}
+    id_to_no = {s["id"]: s["stage_no"] for s in stages}
+    task_by_id = {t["id"]: t for t in tasks}
+    for tid, dest_no in res.moves:
+        t = task_by_id[tid]
+        await store.rm_update("roadmap_tasks", user_id, {"id": eq(tid)},
+                              {"stage_id": no_to_id[dest_no], "moved_from_stage": id_to_no[t["stage_id"]]})
+    for tid in res.dropped:
+        await store.rm_update("roadmap_tasks", user_id, {"id": eq(tid)},
+                              {"status": "skipped", "evidence": {"dropped": "rebalance"}})
+    return res
 
 
-# ---- ilerleme: kaçırılan günleri işaretle ve yeniden dengele --------------------------------------------------
-async def sync_progress(store, rm: dict, today: date) -> dict:
-    if rm["status"] != "active":
-        return {"missed": [], "moved": 0}
-    rid = rm["id"]
-    stages = await store.rm_select("roadmap_stages", {"roadmap_id": eq(rid), "order": "stage_no.asc"})
-    if not any(as_date(s["scheduled_date"]) < today and s["status"] == "open" for s in stages):
-        return {"missed": [], "moved": 0}
-    tasks = await store.rm_select("roadmap_tasks", {"roadmap_id": eq(rid)})
-    by_stage: dict[str, list[dict]] = {}
-    for t in tasks:
-        by_stage.setdefault(t["stage_id"], []).append(t)
-    view = [{"stage_no": s["stage_no"], "scheduled_date": as_date(s["scheduled_date"]), "kind": s["kind"],
-             "status": s["status"], "id": s["id"],
-             "tasks": [{"id": t["id"], "tool": t["tool"], "minutes": t["minutes"], "status": t["status"],
-                        "required": t["required"], "params": t.get("params") or {}} for t in by_stage.get(s["id"], [])]}
-            for s in stages]
-    missed, moves = rebalance(view, today, int(rm["daily_minutes"]))
-    id_of = {s["stage_no"]: s["id"] for s in stages}
-    if missed:
-        await store.rm_update("roadmap_stages", {"id": in_([id_of[n] for n in missed])}, {"status": "missed"})
-    pos_next: dict[str, int] = {}
-    for m in moves:
-        sid = id_of[m.to_stage_no]
-        base = pos_next.get(sid, 1000 + len(by_stage.get(sid, [])))
-        pos_next[sid] = base + 1
-        await store.rm_update("roadmap_tasks", {"id": eq(m.task_id)},
-                              {"stage_id": sid, "position": base, "moved_from_stage": m.from_stage_no})
-    return {"missed": missed, "moved": len(moves)}
+async def replan(store, user_id: str, roadmap: dict, today: date) -> pl.PlanResult:
+    """Değişkenler güncellendiyse planı BUGÜNDEN itibaren yeniden kurar; tamamlanan aşama ve görevler korunur."""
+    rid = roadmap["id"]
+    await mark_missed(store, user_id, roadmap, today)
+    stages = await store.rm_select("roadmap_stages", user_id, {"roadmap_id": eq(rid)})
+    tasks = await store.rm_select("roadmap_tasks", user_id, {"roadmap_id": eq(rid)})
+    done_stage_ids = {t["stage_id"] for t in tasks if t["status"] == "done"}
+    keep = [s for s in stages if not (s["status"] == "open" and _d(s["scheduled_date"]) >= today and s["id"] not in done_stage_ids)]
+    for s in stages:
+        if s not in keep:
+            await store.rm_delete("roadmap_stages", user_id, {"id": eq(s["id"])})
+    await store.rm_delete("assessments", user_id, {"roadmap_id": eq(rid), "kind": "in.(post,retention)", "completed_at": "is.null"})
+    start = max(today, _d(roadmap["start_date"]))
+    future_kept = [_d(s["scheduled_date"]) for s in keep if s["kind"] != "retention" and _d(s["scheduled_date"]) >= start]
+    if future_kept:
+        start = max(future_kept) + timedelta(days=1)
+    studied = {t["topic_position"] for t in tasks if t["status"] == "done" and t["tool"] in LEARN_TOOLS and t["topic_position"]}
+    topics = await store.rm_select("roadmap_topics", user_id, {"roadmap_id": eq(rid)}, order="position.asc")
+    first_no = max((s["stage_no"] for s in keep), default=0) + 1
+    result = pl.plan_roadmap(plan_input(roadmap, planner_topics(topics, studied), start, first_no))
+    await persist_plan(store, user_id, roadmap, result)
+    await rebalance_roadmap(store, user_id, roadmap, today)
+    return result
 
 
-# ---- görev kanıtı ----------------------------------------------------------------------------------------
-async def verify_task(store, rm: dict, task: dict, doc: dict, since: datetime, lang: str = "tr") -> tuple[bool, dict]:
-    """Sunucu, görevin hedefini gerçek kayıtlardan sayar. (tamamlandı mı, {have, need}) döner."""
-    uid, did = task["user_id"], rm["document_id"]
-    tool, goal, params = task["tool"], task.get("goal") or {}, task.get("params") or {}
-    iso = since.isoformat()
-
-    def after(rows: list[dict]) -> int:
-        return sum(1 for r in rows if (parse_ts(r.get("created_at")) or since) >= since)
-
-    if tool == "summary":
-        rows = await store.list_summaries(did, None)
-        want = params.get("level")
-        exists = any(not want or r.get("level") == want for r in rows)
-        # Özet belge düzeyindedir (konuya özgü değil): görev başlatılmış ve özet en az MIN_READ_S saniye açık kalmış olmalı
-        started = parse_ts(task.get("started_at"))
-        read = bool(started and (datetime.now(timezone.utc) - started).total_seconds() >= MIN_READ_S)
-        ok = exists and read
-        return ok, {"have": int(ok), "need": 1}
-    if tool == "qa":
-        need = int(goal.get("questions", 1))
-        have = after(await store.list_qa(did, uid, 200))
-        return have >= need, {"have": min(have, need), "need": need}
-    if tool == "cards":
-        need = int(goal.get("cards", 5))
-        have = after(await store.study_list("flashcards", did, uid))
-        return have >= need, {"have": min(have, need), "need": need}
-    if tool == "review":
-        need = int(goal.get("reviews", 5))
-        logs = await store.rm_select("review_log", {"user_id": eq(uid), "roadmap_id": eq(rm["id"]),
-                                                     "reviewed_at": f"gte.{iso}", "select": "id"})
-        have = len(logs)
-        due = await due_cards(store, rm, uid, limit=1)
-        return (have >= need or (have >= 1 and not due)), {"have": min(have, need), "need": need}
-    if tool == "quiz":
-        need = int(goal.get("attempts", 1))
-        quizzes = await store.rm_select("quizzes", {"document_id": eq(did), "user_id": eq(uid), "select": "id"})
-        assess_q = {a["quiz_id"] for a in await store.rm_select("assessments", {"roadmap_id": eq(rm["id"])}) if a.get("quiz_id")}
-        ids = [q["id"] for q in quizzes if q["id"] not in assess_q]
-        have = 0
-        if ids:
-            have = len(await store.rm_select("quiz_attempts", {"quiz_id": in_(ids), "user_id": eq(uid),
-                                                               "created_at": f"gte.{iso}", "select": "id"}))
-        return have >= need, {"have": min(have, need), "need": need}
-    if tool == "assessment":
-        rows = await store.rm_select("assessments", {"roadmap_id": eq(rm["id"]), "kind": eq(params.get("kind")),
-                                                     "offset_days": eq(int(params.get("offset", 0)))})
-        ok = bool(rows and rows[0].get("completed_at"))
-        return ok, {"have": int(ok), "need": 1}
-    return False, {"have": 0, "need": 1, "self": True}      # audio/read: kullanıcı beyanı gerekir
-
-
-async def due_cards(store, rm: dict, uid: str, limit: int = 50, topics: list[int] | None = None) -> list[dict]:
+# ----------------------------------------------------------------------------------------------- tamamlama
+async def finish_stage_if_done(store, user_id: str, roadmap: dict, stage_id: str) -> dict | None:
+    """Aşamanın tüm zorunlu görevleri bittiyse aşamayı kapatır, karakteri ilerletir. Döner: {"stage_no", "moved_to"} ya da None."""
+    stages = await store.rm_select("roadmap_stages", user_id, {"id": eq(stage_id)})
+    if not stages or stages[0]["status"] == "done":
+        return None
+    stage = stages[0]
+    tasks = await store.rm_select("roadmap_tasks", user_id, {"stage_id": eq(stage_id)})
+    req = [t for t in tasks if t["required"]]
+    if not req or any(t["status"] == "todo" for t in req):
+        return None
     now = datetime.now(timezone.utc).isoformat()
-    params = {"user_id": eq(uid), "due_at": f"lte.{now}", "order": "due_at.asc", "limit": str(limit)}
-    if rm.get("id"):
-        params["roadmap_id"] = eq(rm["id"])
-    rows = await store.rm_select("card_reviews", params)
-    if topics:
-        rows = [r for r in rows if r.get("topic_position") in topics or r.get("topic_position") is None]
-    return rows
+    await store.rm_update("roadmap_stages", user_id, {"id": eq(stage_id)}, {"status": "done", "completed_at": now})
+    allst = await store.rm_select("roadmap_stages", user_id, {"roadmap_id": eq(roadmap["id"])}, order="stage_no.asc")
+    nxt = next((s["stage_no"] for s in allst if s["stage_no"] > stage["stage_no"] and s["status"] != "done"), None)
+    new_char = max(int(roadmap.get("character_stage") or 0), stage["stage_no"])
+    await store.rm_update("roadmaps", user_id, {"id": eq(roadmap["id"])}, {"character_stage": new_char, "updated_at": now})
+    roadmap["character_stage"] = new_char
+    return {"stage_no": stage["stage_no"], "moved_to": nxt}
 
 
-async def enroll_cards(store, rm: dict, uid: str) -> int:
-    """Belgedeki henüz tekrar kuyruğunda olmayan kartları (vadesi şimdi) kuyruğa alır."""
-    cards = await store.study_list("flashcards", rm["document_id"], uid)
-    if not cards:
-        return 0
-    have = {r["card_id"] for r in await store.rm_select("card_reviews", {"user_id": eq(uid), "select": "card_id"})}
-    new = [{"card_id": c["id"], "user_id": uid, "roadmap_id": rm["id"]} for c in cards if c["id"] not in have]
+async def maybe_complete_roadmap(store, user_id: str, roadmap: dict) -> bool:
+    ass = await store.rm_select("assessments", user_id, {"roadmap_id": eq(roadmap["id"])})
+    if ass and all(a.get("completed_at") for a in ass if a["kind"] in ("post", "retention")) and any(
+            a["kind"] == "post" and a.get("completed_at") for a in ass):
+        await store.rm_update("roadmaps", user_id, {"id": eq(roadmap["id"])},
+                              {"status": "completed", "updated_at": datetime.now(timezone.utc).isoformat()})
+        return True
+    return False
+
+
+async def complete_task(store, user_id: str, roadmap: dict, task: dict, evidence: dict, ref_id: str | None = None) -> dict | None:
+    now = datetime.now(timezone.utc).isoformat()
+    ev = {**(task.get("evidence") or {}), **evidence}
+    await store.rm_update("roadmap_tasks", user_id, {"id": eq(task["id"])},
+                          {"status": "done", "completed_at": now, "evidence": ev, **({"ref_id": ref_id} if ref_id else {})})
+    return await finish_stage_if_done(store, user_id, roadmap, task["stage_id"])
+
+
+# ----------------------------------------------------------------------------------------------- kartlar
+async def sync_cards(store, user_id: str, roadmap: dict) -> int:
+    """Rotanın belgesindeki tüm kartların aralıklı tekrar kaydı olsun (yeni kartlar hemen vadesi gelmiş sayılır)."""
+    cards = await store.study_list("flashcards", roadmap["document_id"], user_id)
+    have = {r["card_id"]: r for r in await store.rm_select("card_reviews", user_id, select="card_id,roadmap_id")}
+    now = datetime.now(timezone.utc).isoformat()
+    new = [{"card_id": c["id"], "user_id": user_id, "roadmap_id": roadmap["id"], "due_at": now}
+           for c in cards if c["id"] not in have]
     if new:
-        await store.rm_insert("card_reviews", new)
+        await store.rm_insert("card_reviews", new, on_conflict="card_id", ignore_duplicates=True)
+    for c in cards:
+        row = have.get(c["id"])
+        if row and row.get("roadmap_id") != roadmap["id"]:
+            await store.rm_update("card_reviews", user_id, {"card_id": eq(c["id"])}, {"roadmap_id": roadmap["id"]})
     return len(new)
 
 
-# ---- aşama tamamlanması ---------------------------------------------------------------------------------
-async def finish_stage_if_done(store, rm: dict, stage_id: str) -> dict:
-    stage = (await store.rm_select("roadmap_stages", {"id": eq(stage_id), "limit": "1"}))[0]
-    if stage["status"] == "done":
-        return {"stage_done": True, "moved_to": None}
-    tasks = await store.rm_select("roadmap_tasks", {"stage_id": eq(stage_id)})
-    req = [t for t in tasks if t["required"]]
-    if not req or any(t["status"] == "todo" for t in req):
-        return {"stage_done": False, "moved_to": None}
-    now = datetime.now(timezone.utc).isoformat()
-    await store.rm_update("roadmap_stages", {"id": eq(stage_id)}, {"status": "done", "completed_at": now})
-    moved_to = max(int(rm.get("character_stage") or 0), int(stage["stage_no"]))
-    await store.rm_update("roadmaps", {"id": eq(rm["id"])}, {"character_stage": moved_to, "updated_at": now})
-    return {"stage_done": True, "moved_to": moved_to}
-
-
-async def maybe_complete_roadmap(store, rm: dict) -> bool:
-    rows = await store.rm_select("assessments", {"roadmap_id": eq(rm["id"])})
-    post = [a for a in rows if a["kind"] == "post"]
-    if not post or not post[0].get("completed_at"):
-        return False
-    if any(a["kind"] == "retention" and not a.get("completed_at") for a in rows):
-        return False
-    await store.rm_update("roadmaps", {"id": eq(rm["id"])}, {"status": "completed"})
-    return True
-
-
-# ---- hata kartları -----------------------------------------------------------------------------------------
-async def mistake_cards(store, uid: str, doc_id: str, questions: list[dict], answers: list[int | None],
-                        max_cards: int = 200) -> int:
-    """Yanlış (ya da boş) cevaplanan sorulardan 'quiz' kaynaklı kart üretir; belge başına kart sınırı korunur."""
-    existing = await store.study_list("flashcards", doc_id, uid)
-    seen = {c["front"] for c in existing}
-    room = max(0, max_cards - len(existing))
-    rows = []
+async def make_error_cards(store, user_id: str, roadmap: dict, questions: list[dict], answers: list[int | None],
+                           topic_fallback: int | None = None) -> int:
+    """Yanlış/boş cevaplanan her soru için 'hata kartı' (source='quiz'); vadesi hemen gelir, belge başına 200 kart sınırı korunur."""
+    doc_id = roadmap["document_id"]
+    existing = {normalize(c["front"]) for c in await store.study_list("flashcards", doc_id, user_id)}
+    room = MAX_CARDS_PER_DOC - await store.study_count("flashcards", doc_id, user_id)
+    rows, topics = [], []
     for q, a in zip(questions, answers):
-        if a == q["answer"] or room <= len(rows):
+        if room <= 0:
+            break
+        if a == q.get("answer"):
             continue
         front = q["question"][:500]
-        if front in seen:
+        if normalize(front) in existing:
             continue
-        back = f"{q['options'][q['answer']]}\n\n{q.get('explanation', '')}".strip()[:1000]
-        rows.append({"document_id": doc_id, "user_id": uid, "front": front, "back": back, "source": "quiz"})
-        seen.add(front)
-    if rows:
-        await store.study_add("flashcards", rows)
-    return len(rows)
-
-
-# ---- rapor ----------------------------------------------------------------------------------------------
-async def build_report(store, rm: dict, today: date) -> dict:
-    rid, uid = rm["id"], rm["user_id"]
-    assess = await store.rm_select("assessments", {"roadmap_id": eq(rid)})
-    topics = await store.rm_select("roadmap_topics", {"roadmap_id": eq(rid), "order": "position.asc"})
-    stages = await store.rm_select("roadmap_stages", {"roadmap_id": eq(rid), "order": "stage_no.asc"})
-    tasks = await store.rm_select("roadmap_tasks", {"roadmap_id": eq(rid)})
-
-    def row(kind: str, off: int = 0):
-        return next((a for a in assess if a["kind"] == kind and a["offset_days"] == off and a.get("completed_at")), None)
-
-    def p(a):
-        return metrics.pct(a["score"], a["total"]) if a else None
-
-    pre, post = row("pre"), row("post")
-    retention = []
-    for a in sorted((a for a in assess if a["kind"] == "retention"), key=lambda a: a["offset_days"]):
-        pr = p(a) if a.get("completed_at") else None
-        retention.append({"offset_days": a["offset_days"], "scheduled_for": a["scheduled_for"], "pct": pr,
-                          "ratio": metrics.retention_ratio(p(post), pr)})
-    due_dates = {s["id"] for s in stages if as_date(s["scheduled_date"]) <= today and s["kind"] != "retention"}
-    due_req = [t for t in tasks if t["stage_id"] in due_dates and t["required"]]
-    done_req = sum(1 for t in due_req if t["status"] == "done")
-    end = min(today, as_date(rm["exam_date"]))
-    act = await store.rm_select("user_daily_activity", {"user_id": eq(uid), "local_date": f"gte.{rm['start_date']}",
-                                                         "select": "local_date"})
-    active_days = sum(1 for a in act if as_date(a["local_date"]) <= end)
-    reviews = len(await store.rm_select("review_log", {"user_id": eq(uid), "roadmap_id": eq(rid), "select": "id"}))
-    by_tool: dict[str, dict] = {}
-    for t in tasks:
-        d = by_tool.setdefault(t["tool"], {"done": 0, "total": 0})
-        d["total"] += 1
-        d["done"] += 1 if t["status"] == "done" else 0
-    topic_rows = []
-    for t in topics:
-        k = str(t["position"])
-        row_ = {"position": t["position"], "title": t["title"], "mastery": float(t["mastery"])}
-        for name, a in (("pre", pre), ("post", post)):
-            ts = (a or {}).get("topic_scores", {}).get(k) if a else None
-            row_[name] = round(100 * ts["correct"] / ts["total"], 1) if ts and ts.get("total") else None
-        topic_rows.append(row_)
-    return {
-        "pre": {"pct": p(pre), "score": pre and pre["score"], "total": pre and pre["total"]} if pre else None,
-        "post": {"pct": p(post), "score": post and post["score"], "total": post and post["total"]} if post else None,
-        "gain": metrics.raw_gain(p(pre), p(post)),
-        "normalized_gain": metrics.normalized_gain(p(pre), p(post)),
-        "retention": retention,
-        "adherence": metrics.adherence(done_req, len(due_req)),
-        "tasks_done": sum(1 for t in tasks if t["status"] == "done"), "tasks_total": len(tasks),
-        "active_days": active_days, "study_days": sum(1 for s in stages if s["kind"] != "retention"),
-        "reviews": reviews, "by_tool": by_tool, "topics": topic_rows,
-        "coverage": rm.get("coverage"), "recommended_minutes": rm.get("recommended_minutes"),
-        "target_score": rm["target_score"],
-    }
-
-
-__all__ = ["PlanError"]
+        existing.add(normalize(front))
+        back = f"{q['options'][q['answer']]}\n{q.get('explanation', '')}".strip()[:1000]
+        rows.append({"document_id": doc_id, "user_id": user_id, "front": front, "back": back, "source": "quiz"})
+        topics.append(q.get("topic") or topic_fallback)
+        room -= 1
+    if not rows:
+        return 0
+    created = await store.study_add("flashcards", rows)
+    now = datetime.now(timezone.utc).isoformat()
+    await store.rm_insert("card_reviews", [{"card_id": c["id"], "user_id": user_id, "roadmap_id": roadmap["id"],
+                                            "topic_position": tp, "due_at": now} for c, tp in zip(created, topics)],
+                          on_conflict="card_id", ignore_duplicates=True)
+    return len(created)

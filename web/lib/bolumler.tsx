@@ -19,6 +19,7 @@ export const YONETIM = [
   { href: "/admin", ad: "Genel bakış", ikon: "genel" },
   { href: "/admin/kullanicilar", ad: "Kullanıcılar", ikon: "kullanicilar" },
   { href: "/admin/kullanim", ad: "Kullanım ve maliyet", ikon: "kullanim" },
+  ...(process.env.NEXT_PUBLIC_ROADMAP === "true" ? [{ href: "/admin/arastirma", ad: "Araştırma", ikon: "genel" }] : []),
 ];
 
 /** /belge/<id> yolundan belge kimliğini çıkarır; başka yolda null. */
@@ -38,11 +39,11 @@ const YOLLAR: Record<string, string> = {
   kartlar: "M3 6h18v12H3zM3 10h18",
   imler: "M6 3h12v18l-6-4-6 4z",
   genel: "M4 20V10M10 20V4M16 20v-8M3 20h18",
-  rota: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14",
   kullanicilar: "M16 20v-1a4 4 0 0 0-8 0v1M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   kullanim: "M12 3v18M16.5 7.5H10a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H7.5",
   hesap: "M16 20v-1a4 4 0 0 0-8 0v1M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",
   dosya: "M6 3h9l4 4v14H6zM14 3v5h5",
+  rota: "M5 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM19 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM7 17c6 0 2-8 8-8h2",
 };
 
 export function Ikon({ ad }: { ad: string }) {
