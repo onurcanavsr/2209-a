@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ADA, adaKarma, adaSatirUzunlugu, adaYerlesimi, yumusakYol } from "./ada";
+import { ADA, adaKarma, adaSatirTercihi, adaSatirUzunlugu, adaYerlesimi, yumusakYol } from "./ada";
 
 describe("adaYerlesimi", () => {
   it("aşama sayısı + başlangıç + bitiş kadar düğüm üretir", () => {
@@ -83,5 +83,31 @@ describe("ilerlemeye göre zenginlik", () => {
     const k = yolDarbeleri(adaYerlesimi(3).noktalar), u = yolDarbeleri(adaYerlesimi(200).noktalar);
     expect(u.sayi).toBeGreaterThanOrEqual(k.sayi); expect(u.sayi).toBeLessThanOrEqual(8); expect(k.sayi).toBeGreaterThanOrEqual(2);
     expect(u.sure).toBeGreaterThan(k.sure);
+  });
+});
+
+describe("genişliğe göre satır uzunluğu", () => {
+  it("dar ekranda az, geniş ekranda çok ada yan yana; 2–6 aralığında kalır", () => {
+    expect(adaSatirTercihi(320)).toBe(2);
+    expect(adaSatirTercihi(500)).toBeGreaterThanOrEqual(3);
+    expect(adaSatirTercihi(700)).toBeGreaterThanOrEqual(4);
+    expect(adaSatirTercihi(5000)).toBe(6);
+    expect(adaSatirTercihi(0)).toBe(adaSatirTercihi(700));
+    expect(adaSatirTercihi(Number.NaN)).toBe(adaSatirTercihi(700));
+    let o = 0;
+    for (let g = 200; g <= 3000; g += 100) { const s = adaSatirTercihi(g); expect(s).toBeGreaterThanOrEqual(o); o = s; }
+  });
+  it("harita her genişlikte en az %55 ölçekle çizilir (yazılar okunur) ve satır sayısı tercihe uyar", () => {
+    for (const px of [360, 480, 700, 1000, 1400]) {
+      const t = adaSatirTercihi(px);
+      for (const n of [2, 8, 30]) {
+        const y = adaYerlesimi(n, t);
+        expect(y.satirUzunlugu).toBeLessThanOrEqual(t);
+        if (px >= 360 && y.satirUzunlugu === t) expect(px / y.genislik).toBeGreaterThan(0.55);
+      }
+    }
+    expect(adaSatirUzunlugu(30, 3)).toBe(3);
+    expect(adaSatirUzunlugu(2, 5)).toBe(2);
+    expect(adaYerlesimi(30, 2).noktalar).toHaveLength(32);
   });
 });

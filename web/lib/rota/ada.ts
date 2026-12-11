@@ -8,19 +8,28 @@ export const ADA = {
   ARALIK_Y: 320,   // iki satır arası (üstteki adanın gövdesi ile alttaki adanın süsü/kristali çakışmasın)
   KENAR_X: 130,    // sol/sağ boşluk
   UST: 310,        // üst boşluk (rozet, BİTİŞ yazısı, kristal ve pırlantalar için)
-  ALT: 170,        // alt boşluk (adanın kaya gövdesi ve gölgesi için)
+  ALT: 250,        // alt boşluk (kaya gövdesi, gölge ve bitiş adasının altındaki BİTİŞ yazısı için)
   DALGA: 28,       // yolun dalgalı görünmesi için ± dikey sapma
 } as const;
 
-/** Bir satırdaki ada sayısı: küçük rotalarda tek satır, büyüklerde 4 (harita dar sütunda da okunur kalır). */
-export function adaSatirUzunlugu(dugum: number): number {
-  return dugum <= 5 ? Math.max(1, dugum) : 4;
+/** Bir satırdaki ada sayısı. `tercih` verilirse (ekran genişliğine göre, bkz. adaSatirTercihi) en çok o kadar ada yan yana dizilir;
+ *  verilmezse küçük rotalarda tek satır, büyüklerde 4. */
+export function adaSatirUzunlugu(dugum: number, tercih?: number): number {
+  if (tercih === undefined) return dugum <= 5 ? Math.max(1, dugum) : 4;
+  return Math.max(1, Math.min(dugum, Math.min(6, Math.max(2, Math.floor(tercih)))));
 }
 
-export function adaYerlesimi(asamaSayisi: number) {
+/** Harita kutusunun piksel genişliğine göre satır başına ada sayısı: ada çizimi çok küçülüp okunmaz olmasın (en az ~%60 ölçek),
+ *  ama geniş ekranda da 6'dan fazla ada yan yana dizilmesin. Yatay kaydırma gerekmez, yükseklik aşama sayısıyla uzar. */
+export function adaSatirTercihi(genislikPx: number): number {
+  const g = Number.isFinite(genislikPx) && genislikPx > 0 ? genislikPx : 700;
+  return Math.min(6, Math.max(2, Math.floor((g / 0.6 - 2 * ADA.KENAR_X) / ADA.ARALIK_X) + 1));
+}
+
+export function adaYerlesimi(asamaSayisi: number, satirTercihi?: number) {
   const n = Math.max(0, Math.floor(asamaSayisi));
   const dugum = n + 2;
-  const w = adaSatirUzunlugu(dugum);
+  const w = adaSatirUzunlugu(dugum, satirTercihi);
   const noktalar: AdaNokta[] = [];
   for (let i = 0; i < dugum; i++) {
     const satir = Math.floor(i / w), sutun = i % w;

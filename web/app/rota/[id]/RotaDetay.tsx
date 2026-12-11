@@ -25,6 +25,14 @@ export default function RotaDetay({ id }: { id: string }) {
   const [veri, setVeri] = useState<RotaDetayVeri | null>(null);
   const [hata, setHata] = useState("");
   const [secili, setSecili] = useState<number | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  // Harita üstte, kart altta: haritadan ada seçilince kart görünür alana gelsin (tam ekranda kaydırma yapma)
+  const haritadanSec = useCallback((no: number) => {
+    setSecili(no);
+    if (document.fullscreenElement || document.querySelector(".rota-oyun.tam")) return;
+    const azalt = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: azalt ? "auto" : "smooth", block: "nearest" }));
+  }, []);
   const [asama, setAsama] = useState<AsamaAyrinti | null>(null);
   const [duyuru, setDuyuru] = useState("");
   const [raporSayac, setRaporSayac] = useState(0);
@@ -99,10 +107,10 @@ export default function RotaDetay({ id }: { id: string }) {
           )}
           <div className="rota-iki">
             <div>
-              <HaritaSecici asamalar={asamalar} karakter={rm.character_stage} secili={secili ?? 0} onSec={setSecili} />
+              <HaritaSecici asamalar={asamalar} karakter={rm.character_stage} secili={secili ?? 0} onSec={haritadanSec} />
               <p className="hint">{t("{a} / {b} çalışma aşaması tamamlandı", { a: calisma.filter((a) => a.status === "done").length, b: calisma.length })}</p>
             </div>
-            <div>
+            <div ref={panelRef}>
               {asama && <BugunPaneli rm={rm} asama={asama} konular={konular} bugun={veri.today} degisti={degisti} />}
               <p className="row">
                 <button type="button" className="btn sec" onClick={() => router.push(`/rota/${id}?tekrar=1`)}>{t("Kart tekrarına başla")}</button>

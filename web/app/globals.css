@@ -271,11 +271,16 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 .rota-gunler{display:flex;gap:8px;flex-wrap:wrap}.rota-gun{display:inline-flex;align-items:center;gap:6px;font-weight:400;margin:0;padding:6px 10px;border:1px solid var(--bd);border-radius:10px;background:var(--surf)}
 .rota-liste{list-style:none;padding:0;margin:0 0 16px;display:grid;gap:12px}
 .rota-konular{padding-left:22px}.rota-konular li{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;margin:8px 0}
-.rota-iki{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start}
+.rota-iki{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
 @media (max-width:860px){.rota-iki{grid-template-columns:1fr}.rota-konular li{grid-template-columns:1fr auto}}
 .rota-harita-kutu{background:var(--surf);border:1px solid var(--bd);border-radius:16px;padding:12px}
-.rota-oyun{position:relative;margin-top:10px;border-radius:14px;overflow:auto;max-height:min(74vh,700px);overscroll-behavior:contain;background:radial-gradient(120% 70% at 50% 0%,#1f2f3b 0%,#121b23 55%,#0a1015 100%);border:1px solid #223540}
-.rota-oyun-svg{display:block;width:100%;height:auto;min-width:560px}
+.rota-oyun{position:relative;margin-top:10px;border-radius:14px;overflow:hidden;background:radial-gradient(120% 70% at 50% 0%,#1f2f3b 0%,#121b23 55%,#0a1015 100%);border:1px solid #223540}
+.rota-oyun.tam{position:fixed;inset:0;z-index:100;margin:0;border:0;border-radius:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none}
+.rota-oyun.tam::-webkit-scrollbar{display:none}
+.ada-arac{position:sticky;top:8px;height:0;z-index:3;display:flex;justify-content:flex-end;padding-right:10px;pointer-events:none}
+.ada-tam{pointer-events:auto;margin-top:2px;padding:7px 13px;font:inherit;font-size:.85rem;font-weight:700;color:#e6f2f7;background:rgba(10,16,21,.72);border:1px solid #2b4350;border-radius:10px;cursor:pointer;backdrop-filter:blur(4px)}
+.ada-tam:hover{background:rgba(24,40,50,.9)}.ada-tam:focus-visible{outline:2px solid #67e8f9;outline-offset:2px}
+.rota-oyun-svg{display:block;width:100%;max-width:1300px;height:auto;margin:0 auto}
 .ada-dugum{cursor:pointer}.ada-dekor,.ada-halka,.ada-karakter{pointer-events:none}
 .ada-dugum:hover .ada-halka{opacity:1}
 .ada-karakter{transition:transform .9s cubic-bezier(.45,.05,.25,1)}
