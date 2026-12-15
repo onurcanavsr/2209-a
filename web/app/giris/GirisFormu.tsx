@@ -1,6 +1,5 @@
 "use client";
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { apiFetch } from "@/lib/api";
@@ -9,7 +8,6 @@ import { useT } from "@/lib/i18n/client";
 
 export default function GirisFormu({ bilgi, hata, kayitAcik }: { bilgi?: string; hata?: string; kayitAcik: boolean }) {
   const t = useT();
-  const router = useRouter();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -21,18 +19,17 @@ export default function GirisFormu({ bilgi, hata, kayitAcik }: { bilgi?: string;
       email: String(f.get("email")),
       password: String(f.get("password")),
     });
-    setBusy(false);
+    if (error) setBusy(false);
     if (error) return setError(t("E-posta veya parola hatalı, ya da e-postanız henüz doğrulanmadı."));
     // Parola doğru: iki adımlı doğrulama (e-posta kodu) açıksa kod sayfasına git; kapalıysa ya da sunucuya ulaşılamazsa devam
     try {
       const r = await apiFetch("/api/auth/2fa/status");
       if (r.ok) {
         const j: { enabled: boolean; verified: boolean } = await r.json();
-        if (j.enabled && !j.verified) { router.replace("/dogrulama"); router.refresh(); return; }
+        if (j.enabled && !j.verified) { window.location.replace("/dogrulama"); return; }
       }
     } catch {}
-    router.replace("/");
-    router.refresh();
+    window.location.replace("/");
   }
 
   return (

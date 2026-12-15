@@ -7,7 +7,7 @@ export const DOGRULAMA_YOLU = "/dogrulama";
 export const CEREZ_GUN = 30;   // api: EMAIL_2FA_SESSION_DAYS ile aynı tutun (farklıysa API belirleyicidir)
 
 // Doğrulanmamış ama giriş yapmış kullanıcının görebildiği yollar
-const SERBEST = ["/dogrulama", "/auth/cikis", "/auth/2fa-tamam", "/auth/callback", "/parola-yenile", "/aydinlatma", "/kullanim-sartlari"];
+const SERBEST = ["/dogrulama", "/auth/cikis", "/auth/2fa-tamam", "/auth/callback", "/parola-yenile", "/aydinlatma", "/kullanim-sartlari", "/iletisim"];
 
 /** Giriş yapmış kullanıcı doğrulama sayfasına yönlendirilmeli mi? */
 export function dogrulamaGerekli(path: string, girisYapti: boolean, dogrulandi: boolean, acik = IKI_ADIM_ACIK): boolean {
