@@ -37,6 +37,7 @@ const YOLLAR: Record<string, string> = {
   notlar: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
   kartlar: "M3 6h18v12H3zM3 10h18",
   imler: "M6 3h12v18l-6-4-6 4z",
+  iletisim: "M3 6h18v12H3zM3 7l9 7 9-7",
   genel: "M4 20V10M10 20V4M16 20v-8M3 20h18",
   rota: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14",
   kullanicilar: "M16 20v-1a4 4 0 0 0-8 0v1M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z",

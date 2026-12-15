@@ -325,3 +325,8 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 .iletisim-gonder{width:auto}
 .iletisim-tuzak{position:absolute;left:-9999px;width:1px;height:1px}
 @media (max-width:760px){.iletisim-izgara,.iletisim-ikili{grid-template-columns:1fr}}
+.iletisim-bas h2{font-size:clamp(1.6rem,3vw,2.2rem);margin:12px 0 6px}.iletisim-bas h2 span{border-bottom:4px solid var(--pri)}
+.ana-iletisim-mobil{display:none;color:var(--txt);text-decoration:none}
+@media (max-width:860px){.ana-iletisim-mobil{display:inline}}
+html{scroll-behavior:smooth}@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+.ust-sade .tools > a{color:var(--txt);text-decoration:none;padding:7px 10px}.ust-sade .tools > a:hover{text-decoration:underline}

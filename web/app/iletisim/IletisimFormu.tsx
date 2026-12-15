@@ -3,7 +3,12 @@ import { useState } from "react";
 import { ILETISIM } from "@/lib/site";
 import { useLang, useT } from "@/lib/i18n/client";
 
+<<<<<<< HEAD
 export default function IletisimFormu() {
+=======
+export default function IletisimFormu({ gomulu = false }: { gomulu?: boolean }) {
+  const Baslik = gomulu ? "h2" : "h1";
+>>>>>>> ef5dd8f (Faz 17: ogrenme rotasi, giris duzeltmesi, iletisim ve aydinlatma metni)
   const t = useT();
   const { lang } = useLang();
   const [mesgul, setMesgul] = useState(false);
@@ -33,7 +38,11 @@ export default function IletisimFormu() {
     <div className="iletisim">
       <div className="iletisim-bas">
         <span className="iletisim-etiket">{t("Bize Ulaşın")}</span>
+<<<<<<< HEAD
         <h1><span>{t("Birlikte")}</span> {t("çalışalım")}</h1>
+=======
+        <Baslik><span>{t("Birlikte")}</span> {t("çalışalım")}</Baslik>
+>>>>>>> ef5dd8f (Faz 17: ogrenme rotasi, giris duzeltmesi, iletisim ve aydinlatma metni)
         <p>{t("Herhangi bir sorunuz veya öneriniz mi var? Bize yazın!")}</p>
       </div>
       <div className="iletisim-izgara">
@@ -48,11 +57,15 @@ export default function IletisimFormu() {
           <p><strong>{t("E-posta")}</strong><br /><a href={`mailto:${ILETISIM}`}>{ILETISIM}</a></p>
         </aside>
         <section className="card" aria-labelledby="mesaj-baslik">
+
           <h2 id="mesaj-baslik">{t("Mesaj Gönderin")}</h2>
+
+          <h3 id="mesaj-baslik">{t("Mesaj Gönderin")}</h3>
           <p>{t("Projemizle ilgili bir konuyu görüşmek, geri bildirimde bulunmak veya iş birliği olanaklarını değerlendirmek isterseniz doğru yerdesiniz.")}</p>
           <form onSubmit={onSubmit}>
             <div className="iletisim-ikili">
               <div>
+
                 <label htmlFor="name">{t("Ad Soyad")}</label>
                 <input id="name" name="name" type="text" autoComplete="name" placeholder={t("Adınız Soyadınız")} minLength={2} maxLength={100} required />
               </div>
@@ -63,6 +76,16 @@ export default function IletisimFormu() {
             </div>
             <label htmlFor="message">{t("Mesajınız")}</label>
             <textarea id="message" name="message" rows={7} placeholder={t("Mesajınızı buraya yazın")} minLength={10} maxLength={3000} required />
+                <label htmlFor="iletisim-ad">{t("Ad Soyad")}</label>
+                <input id="iletisim-ad" name="name" type="text" autoComplete="name" placeholder={t("Adınız Soyadınız")} minLength={2} maxLength={100} required />
+              </div>
+              <div>
+                <label htmlFor="iletisim-eposta">{t("E-posta")}</label>
+                <input id="iletisim-eposta" name="email" type="email" autoComplete="email" placeholder={t("ornek@mail.com")} maxLength={200} required />
+              </div>
+            </div>
+            <label htmlFor="iletisim-mesaj">{t("Mesajınız")}</label>
+            <textarea id="iletisim-mesaj" name="message" rows={7} placeholder={t("Mesajınızı buraya yazın")} minLength={10} maxLength={3000} required />
             <input type="text" name="website" tabIndex={-1} autoComplete="off" aria-hidden="true" className="iletisim-tuzak" />
             <p className="hint">{t("Bilgileriniz yalnızca iletinizi yanıtlamak için kullanılır.")} <a href="/aydinlatma">{t("Aydınlatma Metni")}</a></p>
             <div role="status" aria-live="polite">{bilgi && <p className="msg ok">{bilgi}</p>}</div>

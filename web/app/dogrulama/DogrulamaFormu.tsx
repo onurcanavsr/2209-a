@@ -18,6 +18,10 @@ export default function DogrulamaFormu() {
   const [bekle, setBekle] = useState(0);                // yeniden gönderme için kalan saniye
   const basladi = useRef(false);
   const kilit = useRef(false);                          // çift tıklamada ikinci istek gitmesin
+<<<<<<< HEAD
+=======
+  const onaylandi = useRef(false);                      // kod kabul edildi (kod tek kullanımlıktır, tekrar gönderilmez)
+>>>>>>> ef5dd8f (Faz 17: ogrenme rotasi, giris duzeltmesi, iletisim ve aydinlatma metni)
   const girdi = useRef<HTMLInputElement>(null);
 
   async function tamamla() {
@@ -84,10 +88,13 @@ export default function DogrulamaFormu() {
     setMesgul(true); setHata(""); setBilgi("");
     let basarili = false;
     try {
+      if (onaylandi.current) { basarili = true; await tamamla(); return; }
       const r = await apiFetch("/api/auth/2fa/verify", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: kod }),
       });
+
       if (r.ok) { basarili = true; await tamamla(); return; }
+      if (r.ok) { onaylandi.current = true; basarili = true; await tamamla(); return; }
       const j: Yanit = await r.json().catch(() => ({}));
       setHata(j.remaining !== undefined ? `${j.detail ?? t("Kod hatalı.")} ${t("Kalan deneme: {n}", { n: j.remaining })}` : j.detail ?? t("Kod doğrulanamadı."));
       if (j.expired) setBekle(0);

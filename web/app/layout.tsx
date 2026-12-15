@@ -49,7 +49,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
           <>
             <header className="ust ust-sade">
               <Link href="/" className="brand"><img src="/logo-amblem.png" alt="" className="brand-img" width={63} height={52} />{SITE_ADI}</Link>
-              <div className="tools"><Araclar /></div>
+              <div className="tools"><Link href="/iletisim">{t("İletişim")}</Link><Araclar /></div>
             </header>
             <main id="icerik" className="sade">{children}</main>
             <footer>

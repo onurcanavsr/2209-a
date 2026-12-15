@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Araclar from "./components/Araclar";
+import IletisimFormu from "./iletisim/IletisimFormu";
 import { BOLUMLER, Ikon } from "@/lib/bolumler";
 import { KAYIT_ACIK, SITE_ADI } from "@/lib/site";
 import { getT } from "@/lib/i18n/server";
@@ -31,9 +32,11 @@ export default async function Anasayfa() {
         <nav aria-label={t("Sayfa içi")} className="ana-nav">
           <a href="#ozellikler">{t("Özellikler")}</a>
           <a href="#nasil">{t("Nasıl çalışır")}</a>
+          <a href="#iletisim">{t("İletişim")}</a>
         </nav>
         <div className="tools">
           <Araclar />
+          <a href="#iletisim" className="ana-iletisim-mobil">{t("İletişim")}</a>
           <Link href="/giris" className="ana-btn ikinci">{t("Giriş yap")}</Link>
         </div>
       </header>
@@ -108,9 +111,14 @@ export default async function Anasayfa() {
         </div>
       </section>
 
+      <section id="iletisim" className="ana-bolum ana-zemin" aria-label={t("İletişim")}>
+        <div className="ana-kap"><IletisimFormu gomulu /></div>
+      </section>
+
       <footer className="ana-alt">
         <span>{SITE_ADI} · {t("TÜBİTAK 2209-A projesi kapsamında geliştirilmektedir.")}</span>
         <span><Link href="/iletisim">{t("İletişim")}</Link> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></span>
+        <span><a href="#iletisim">{t("İletişim")}</a> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></span>
       </footer>
     </div>
   );
