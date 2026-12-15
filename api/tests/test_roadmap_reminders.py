@@ -168,7 +168,8 @@ def test_templates_for_every_kind_and_language(kind, lang):
     c = cand(kind=kind, title="DB <b>x</b>")
     subject, text, html = emails.build(c, [{"tool": "review", "minutes": 8}], lang)
     assert subject and "\n" not in subject and c["roadmap_id"] in text and c["unsubscribe_token"] in text
-    assert "<b>x</b>" not in html and "&lt;b&gt;" not in html or "DB" not in html               # başlık HTML'de kaçışlı ya da yok
+    assert "<b>x</b>" not in html and "DB &lt;b&gt;x&lt;/b&gt;" in html                         # başlık HTML'de kaçışlı gösterilir
+    assert "<table" in html and f"/rota/{c['roadmap_id']}" in html and "<a href=" in html
     assert ("Kart tekrarı" if lang == "tr" else "Card review") in text
     assert not re.search(r"[çğıöşüÇĞİÖŞÜ]", subject) if lang == "en" and kind != "x" else True
 
