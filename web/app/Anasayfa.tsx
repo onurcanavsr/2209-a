@@ -117,7 +117,6 @@ export default async function Anasayfa() {
 
       <footer className="ana-alt">
         <span>{SITE_ADI} · {t("TÜBİTAK 2209-A projesi kapsamında geliştirilmektedir.")}</span>
-        <span><Link href="/iletisim">{t("İletişim")}</Link> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></span>
         <span><a href="#iletisim">{t("İletişim")}</a> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></span>
       </footer>
     </div>
