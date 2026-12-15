@@ -102,8 +102,7 @@ async def verify_code(body: VerifyIn, user: CurrentUser = Depends(get_current_us
     if not s.email_2fa_enabled:
         return {"enabled": False, "verified": True}
     sid = _sid(user)
-    if await store.is_2fa_verified(sid, user.id):   # tekrarlanan istek (çift tıklama, ağ yinelemesi)
-        return {"enabled": True, "verified": True}
+   
     code = normalize_code(body.code)
     if code is None:
         return _fail(400, "Geçerli bir 6 haneli kod girin.", lang)
