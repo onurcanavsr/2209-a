@@ -12,6 +12,7 @@ import OlcumEkrani from "./OlcumEkrani";
 import Rapor from "./Rapor";
 import TekrarOturumu from "./TekrarOturumu";
 import Ayarlar from "./Ayarlar";
+import RotaSil from "../RotaSil";
 
 export default function RotaDetay({ id }: { id: string }) {
   const t = useT();
@@ -144,6 +145,7 @@ export default function RotaDetay({ id }: { id: string }) {
           <Rapor rid={id} yenile={raporSayac} />
         </>
       )}
+      {!olcum && !tekrar && <div style={{ marginTop: 32 }}><RotaSil rid={id} silindi={() => router.replace("/rota")} /></div>}
     </div>
   );
 }

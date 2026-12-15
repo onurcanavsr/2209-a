@@ -877,4 +877,8 @@ export const EN: Record<string, string> = {
   "Gönder": "Send",
   "İletiniz gönderildi. Teşekkür ederiz.": "Your message has been sent. Thank you.",
   "Lütfen alanları kontrol edin.": "Please check the fields.",
+  "Rota silinemedi.": "The plan could not be deleted.",
+  "Rotayı sil": "Delete plan",
+  "Bu rota; planı, ölçüm sonuçları ve ilerlemesiyle birlikte kalıcı olarak silinir. Belgen silinmez. Bu işlem geri alınamaz.": "This plan will be permanently deleted along with its schedule, assessment results and progress. Your document is not deleted. This cannot be undone.",
+  "Evet, rotayı sil": "Yes, delete the plan",
 };

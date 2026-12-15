@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { rota } from "@/lib/rota/api";
 import { useT } from "@/lib/i18n/client";
+import RotaSil from "./RotaSil";
 
 type Satir = {
   id: string; title: string; status: "pretest" | "active" | "completed" | "archived"; document_id: string;
@@ -39,6 +40,7 @@ export default function RotaListe() {
             <div className="pbar" role="progressbar" aria-valuemin={0} aria-valuemax={r.stages_total} aria-valuenow={r.stages_done}
               aria-label={t("Tamamlanan aşama")}><span style={{ width: `${r.stages_total ? (100 * r.stages_done) / r.stages_total : 0}%` }} /></div>
             <p className="hint">{t("{a} / {b} aşama tamamlandı", { a: r.stages_done, b: r.stages_total })}</p>
+            <RotaSil rid={r.id} silindi={() => setListe((l) => (l ?? []).filter((x) => x.id !== r.id))} />
           </li>
         ))}
       </ul>
