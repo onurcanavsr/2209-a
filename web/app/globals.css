@@ -313,3 +313,15 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 .rota-soru{margin:12px 0;border:1px solid var(--bd);border-radius:14px}.rota-soru legend{font-weight:700;padding:0 6px}
 .rota-seridi{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center;background:var(--surf2);border:1px solid var(--bd);border-left:5px solid var(--pri);border-radius:12px;padding:10px 14px;margin:12px 0}
 .rota-seridi.bitti{border-left-color:var(--ok);background:var(--okbg)}
+/* İletişim sayfası */
+.iletisim-bas{text-align:center;margin-bottom:32px}
+.iletisim-bas h1{margin:12px 0 6px}
+.iletisim-bas h1 span{border-bottom:4px solid var(--pri)}
+.iletisim-etiket{display:inline-block;background:var(--surf2);color:var(--pri);font-weight:700;font-size:.85rem;border-radius:8px;padding:4px 12px}
+.iletisim-izgara{display:grid;grid-template-columns:2fr 3fr;gap:24px;align-items:stretch}
+.iletisim-yan{display:flex;flex-direction:column;justify-content:space-between;border:1px solid var(--bd);border-radius:56px 16px 16px 16px;padding:24px;overflow-wrap:anywhere}
+.iletisim-yan svg{width:100%;max-width:360px;margin:auto}
+.iletisim-ikili{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.iletisim-gonder{width:auto}
+.iletisim-tuzak{position:absolute;left:-9999px;width:1px;height:1px}
+@media (max-width:760px){.iletisim-izgara,.iletisim-ikili{grid-template-columns:1fr}}

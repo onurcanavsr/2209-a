@@ -1,5 +1,8 @@
 import "./globals.css";
 import Link from "next/link";
+import { cookies } from "next/headers";
+import { jwtSessionId } from "@/lib/jwt";
+import { IKI_ADIM_ACIK, IKI_ADIM_CEREZ } from "@/lib/ikiAdim";
 import Araclar from "./components/Araclar";
 import Kabuk from "./components/Kabuk";
 import { createClient } from "@/lib/supabase/server";
@@ -21,6 +24,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   const admin = user?.app_metadata?.role === "admin";
+  // E-posta kodu girilmeden uygulama çerçevesi (menü, araçlar, sesli komut) gösterilmez
+  let kodBekliyor = false;
+  if (user && IKI_ADIM_ACIK) {
+    const { data: { session } } = await supabase.auth.getSession();
+    const sid = jwtSessionId(session?.access_token);
+    kodBekliyor = !sid || (await cookies()).get(IKI_ADIM_CEREZ)?.value !== sid;
+  }
   const lang = await getLang();
   const t = makeT(lang);
 
@@ -33,7 +43,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <body>
         <LangProvider lang={lang}>
         <a className="skip" href="#icerik">{t("Ana içeriğe geç")}</a>
-        {user ? (
+        {user && !kodBekliyor ? (
           <Kabuk admin={admin} eposta={user.email ?? ""}>{children}</Kabuk>
         ) : (
           <>
@@ -43,7 +53,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             </header>
             <main id="icerik" className="sade">{children}</main>
             <footer>
-              <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link>
+              <Link href="/iletisim">{t("İletişim")}</Link> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link>
             </footer>
           </>
         )}

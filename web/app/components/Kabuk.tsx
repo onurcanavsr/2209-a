@@ -147,7 +147,7 @@ function KenarMenu({ admin, kapat }: { admin: boolean; kapat: () => void }) {
       </nav>
       <div className="kenar-alt">
         <Link href="/hesap" className="nav-oge" aria-current={yol === "/hesap" ? "page" : undefined}><Ikon ad="hesap" />{t("Hesabım")}</Link>
-        <p className="hint"><Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></p>
+        <p className="hint"><Link href="/iletisim">{t("İletişim")}</Link> · <Link href="/aydinlatma">{t("Aydınlatma Metni")}</Link> · <Link href="/kullanim-sartlari">{t("Kullanım Şartları")}</Link></p>
       </div>
     </>
   );

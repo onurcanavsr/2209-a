@@ -14,7 +14,7 @@ from .active_guard import ACTIVE_CACHE, ActiveGuard
 from .auth import decode_token
 from .config import get_settings
 from .i18n import lang_from_request, translate
-from .routers import admin, audio, documents, me, qa, quiz, roadmap, study, summaries, two_factor as two_factor_router, voice, youtube
+from .routers import admin, audio, contact, documents, me, qa, quiz, roadmap, study, summaries, two_factor as two_factor_router, voice, youtube
 from .store import StoreError, get_store
 from .two_factor import VERIFIED_CACHE, TwoFactorGuard, validate_config
 
@@ -112,6 +112,7 @@ app.include_router(voice.router)
 app.include_router(two_factor_router.router)
 app.include_router(roadmap.router)
 app.include_router(roadmap.public_router)
+app.include_router(contact.router)   # kamusal: iletişim formu (hız sınırlı)
 
 
 @app.get("/health", include_in_schema=False)  # tek kamusal uç nokta (izleme için)

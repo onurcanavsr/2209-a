@@ -220,6 +220,11 @@ EN: dict[str, str] = {
     "Yönetici hesabı silinemez": "An administrator account cannot be deleted",
     "Yönetici hesabı buradan silinemez": "An administrator account cannot be deleted from here",
     "Hesap şu anda silinemedi, lütfen tekrar deneyin": "The account could not be deleted right now. Please try again",
+    # iletişim formu
+    "Geçerli bir e-posta adresi girin": "Enter a valid email address",
+    "Çok fazla ileti gönderildi": "Too many messages have been sent",
+    "İleti gönderilemedi": "The message could not be sent",
+    "Lütfen e-postayla yazın": "Please write by email",
 }
 
 # Sayı/ad içeren iletiler: (Türkçe kalıp, İngilizce şablon). Şablonda {1}, {2}… yakalanan gruplardır.

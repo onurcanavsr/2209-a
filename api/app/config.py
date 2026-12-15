@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     email_2fa_max_sends_per_hour: int = 5 # kullanıcı başına saatlik kod sayısı
     email_2fa_session_days: int = 30      # doğrulanmış oturumun geçerlilik süresi (sonra yeniden kod istenir)
     site_name: str = "yzders"             # e-postalarda görünen ad
+    contact_email: str = "mrtonur2714@gmail.com"   # iletişim formunun gideceği adres
     smtp_host: str = ""                   # örn. smtp-relay.brevo.com
     smtp_port: int = 587
     smtp_user: str = ""

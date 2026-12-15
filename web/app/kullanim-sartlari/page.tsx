@@ -1,7 +1,6 @@
 import { SITE_ADI, ILETISIM } from "@/lib/site";
 import { getLang } from "@/lib/i18n/server";
 
-// TASLAK: Yayından önce gözden geçirin ve [köşeli] alanları doldurun.
 // İngilizce metin Türkçe metnin çevirisidir; bağlayıcı sürüm için hukukçunuza danışın.
 export default async function Sartlar() {
   return (await getLang()) === "en" ? <SartlarEn /> : <SartlarTr />;

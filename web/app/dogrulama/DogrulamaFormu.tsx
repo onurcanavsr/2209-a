@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { SITE_ADI } from "@/lib/site";
 import { useT } from "@/lib/i18n/client";
@@ -10,7 +9,6 @@ type Yanit = { detail?: string; retry_after?: number; remaining?: number; expire
 /** Parola doğru girildikten sonra e-postaya gelen 6 haneli kod burada doğrulanır. Kod girilene dek oturum API'ye erişemez. */
 export default function DogrulamaFormu() {
   const t = useT();
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [kod, setKod] = useState("");
   const [hata, setHata] = useState("");
@@ -19,13 +17,18 @@ export default function DogrulamaFormu() {
   const [mesgul, setMesgul] = useState(false);
   const [bekle, setBekle] = useState(0);                // yeniden gönderme için kalan saniye
   const basladi = useRef(false);
+  const kilit = useRef(false);                          // çift tıklamada ikinci istek gitmesin
   const girdi = useRef<HTMLInputElement>(null);
 
   async function tamamla() {
     const r = await fetch("/auth/2fa-tamam", { method: "POST" });
-    if (!r.ok) { setHata(t("Doğrulama tamamlanamadı. Lütfen sayfayı yenileyip tekrar deneyin.")); setYukleniyor(false); return; }
-    router.replace("/");
-    router.refresh();
+    if (!r.ok) {
+      setHata(t("Doğrulama tamamlanamadı. Lütfen sayfayı yenileyip tekrar deneyin."));
+      setYukleniyor(false); setMesgul(false); kilit.current = false;
+      return;
+    }
+    // Tam sayfa yükleme: istemci önbelleğinde kalmış "doğrulamaya yönlendir" yanıtları kullanılmaz
+    window.location.replace("/");
   }
 
   async function gonder(otomatik = false) {
@@ -76,21 +79,27 @@ export default function DogrulamaFormu() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (mesgul) return;
+    if (kilit.current) return;
+    kilit.current = true;
     setMesgul(true); setHata(""); setBilgi("");
+    let basarili = false;
     try {
       const r = await apiFetch("/api/auth/2fa/verify", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: kod }),
       });
-      if (r.ok) return tamamla();
+      if (r.ok) { basarili = true; await tamamla(); return; }
       const j: Yanit = await r.json().catch(() => ({}));
       setHata(j.remaining !== undefined ? `${j.detail ?? t("Kod hatalı.")} ${t("Kalan deneme: {n}", { n: j.remaining })}` : j.detail ?? t("Kod doğrulanamadı."));
       if (j.expired) setBekle(0);
       setKod("");
       girdi.current?.focus();
     } catch {
+      basarili = false;
       setHata(t("Sunucuya ulaşılamadı. Lütfen tekrar deneyin."));
-    } finally { setMesgul(false); }
+    } finally {
+      // Başarılıysa sayfa değişene kadar düğme kapalı kalır
+      if (!basarili) { kilit.current = false; setMesgul(false); }
+    }
   }
 
   return (
