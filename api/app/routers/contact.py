@@ -12,7 +12,7 @@ from ..mailer import send_mail
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/contact", tags=["contact"])
 
-EMAIL_RE = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\"]+\.[^@\s,;<>\"]+$")
+EMAIL_RE = re.compile(r"^[^@\s,;<>\"]+@[^@\s,;<>\".]+(?:\.[^@\s,;<>\".]+)+$")   # alan adı parçaları nokta içermez (ReDoS önlemi)
 WINDOW_S = 3600
 PER_IP = 3      # bir adresten saatte
 TOTAL = 20      # toplam saatte (SMTP kotası giriş kodlarına da lazım)
