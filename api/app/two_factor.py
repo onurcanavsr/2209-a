@@ -67,28 +67,69 @@ def mask_email(email: str | None) -> str:
     return f"{local[:2]}{'*' * max(len(local) - 2, 3)}@{domain}"
 
 
-def build_message(lang: str, site_name: str, code: str, ttl_minutes: int) -> tuple[str, str, str]:
+def build_message(lang: str, site_name: str, code: str, ttl_minutes: int,
+                  logo_url: str = "https://yzders.com/logo-amblem.png") -> tuple[str, str, str]:
     """(konu, düz metin, html) — kod hem konuda hem gövdede: bildirimde görünsün, kopyalanması kolay olsun."""
-    site = html.escape(site_name)
     if lang == "en":
         subject = f"{code} is your {site_name} sign-in code"
-        text = (f"Your {site_name} sign-in verification code: {code}\n\n"
-                f"It is valid for {ttl_minutes} minutes. Never share this code with anyone.\n"
-                f"If you did not try to sign in, someone may know your password: please change it.\n")
-        body = (f"<p>Your {site} sign-in verification code:</p>"
-                f"<p style=\"font-size:28px;font-weight:700;letter-spacing:6px\">{code}</p>"
-                f"<p>It is valid for {ttl_minutes} minutes. Never share this code with anyone.</p>"
-                f"<p>If you did not try to sign in, someone may know your password: please change it.</p>")
+        title = "Your sign-in code"
+        hello = "Hello,"
+        intro = f"Enter this code to finish signing in to your {site_name} account."
+        validity = f"It is valid for {ttl_minutes} minutes. Never share this code with anyone."
+        warning = "If you did not try to sign in, someone may know your password: please change it."
+        footer = f"This email was sent because of activity on your {site_name} account."
     else:
+        lang = "tr"
         subject = f"{site_name} giriş kodunuz: {code}"
-        text = (f"{site_name} giriş doğrulama kodunuz: {code}\n\n"
-                f"Kod {ttl_minutes} dakika geçerlidir. Bu kodu kimseyle paylaşmayın.\n"
-                f"Giriş yapmaya çalışan siz değilseniz parolanız başkasının eline geçmiş olabilir: lütfen parolanızı değiştirin.\n")
-        body = (f"<p>{site} giriş doğrulama kodunuz:</p>"
-                f"<p style=\"font-size:28px;font-weight:700;letter-spacing:6px\">{code}</p>"
-                f"<p>Kod {ttl_minutes} dakika geçerlidir. Bu kodu kimseyle paylaşmayın.</p>"
-                f"<p>Giriş yapmaya çalışan siz değilseniz parolanız başkasının eline geçmiş olabilir: lütfen parolanızı değiştirin.</p>")
-    return subject, text, f"<!doctype html><html><body style=\"font-family:Arial,sans-serif\">{body}</body></html>"
+        title = "Giriş doğrulama kodunuz"
+        hello = "Merhaba,"
+        intro = f"{site_name} hesabınıza girişi tamamlamak için aşağıdaki kodu girin."
+        validity = f"Kod {ttl_minutes} dakika geçerlidir. Bu kodu kimseyle paylaşmayın."
+        warning = ("Giriş yapmaya çalışan siz değilseniz parolanız başkasının eline geçmiş olabilir: "
+                   "lütfen parolanızı değiştirin.")
+        footer = f"Bu e-posta {site_name} hesabınızla ilgili bir işlem nedeniyle gönderildi."
+    text = f"{title}: {code}\n\n{intro}\n{validity}\n{warning}\n"
+    return subject, text, _html_message(lang, title, hello, intro, code, validity, warning, footer, site_name, logo_url)
+
+
+def _html_message(lang: str, title: str, hello: str, intro: str, code: str, validity: str,
+                  warning: str, footer: str, site_name: str, logo_url: str) -> str:
+    """Parola yenileme e-postasıyla aynı kart görünümü. E-posta istemcileri için tablo + satır içi stil."""
+    e = html.escape
+    font = "font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+    small = f"{font};font-size:13px;line-height:22px;color:#6b7280"
+    return f"""<!doctype html>
+<html lang="{lang}">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f3f4f6">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0">{e(validity)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f3f4f6">
+<tr><td align="center" style="padding:32px 12px">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+         style="max-width:560px;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:12px">
+  <tr><td align="center" style="padding:32px 40px 0">
+    <img src="{e(logo_url)}" width="56" height="56" alt="{e(site_name)}" style="display:block;border:0">
+    <h1 style="{font};font-size:24px;line-height:32px;color:#111827;margin:24px 0 0">{e(title)}</h1>
+  </td></tr>
+  <tr><td style="padding:24px 40px 0;{font};font-size:15px;line-height:24px;color:#374151">
+    <p style="margin:0 0 12px">{e(hello)}</p>
+    <p style="margin:0">{e(intro)}</p>
+  </td></tr>
+  <tr><td align="center" style="padding:24px 40px">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+    <tr><td align="center" style="background-color:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:16px 24px 16px 32px;font-family:Consolas,Menlo,'Courier New',monospace;font-size:34px;line-height:42px;font-weight:700;letter-spacing:8px;color:#4338ca;white-space:nowrap">{e(code)}</td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding:0 40px 32px">
+    <p style="{small};margin:0 0 8px">{e(validity)}</p>
+    <p style="{small};margin:0">{e(warning)}</p>
+  </td></tr>
+  </table>
+  <p style="{font};font-size:12px;line-height:18px;color:#9ca3af;margin:20px 0 0">{e(footer)}</p>
+</td></tr>
+</table>
+</body>
+</html>"""
 
 
 def validate_config(s: Any) -> None:
